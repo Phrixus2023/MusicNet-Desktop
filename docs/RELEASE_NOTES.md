@@ -1,3 +1,13 @@
+# MusicNet Desktop v0.1.49
+
+发布日期：2026-12-24  
+平台：Windows x64（`windows/amd64`），同时提供 Linux amd64 无界面种子节点
+
+## v0.1.49 帮助文档补充 Windows 公网服务器示例
+
+- 内置帮助文档新增 Windows 公网服务器的 PowerShell 启动示例，覆盖普通公共节点与 `-seed -seed-relay` 发现 / 中继模式。
+- 补充 Windows 防火墙放行 TCP 8787 / UDP 3478 的 PowerShell 命令。
+
 # MusicNet Desktop v0.1.48
 
 发布日期：2026-12-24  

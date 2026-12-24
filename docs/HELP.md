@@ -115,6 +115,27 @@ Windows 11 通常已自带 WebView2；如果之前能正常显示原生桌面窗
   -name my-musicnet-seed
 ```
 
+**Windows 服务器**同样使用 `musicnet.exe`，在 PowerShell 中运行：
+
+```powershell
+# 只作为普通公共节点，无窗口运行
+.\musicnet.exe -headless -no-mdns -name my-win-node
+
+# 同时作为公网发现 / STUN / 中继服务器
+.\musicnet.exe -data C:\MusicNetData -seed -seed-relay -headless -no-mdns `
+  -seed-listen :8787 -stun-listen :3478 `
+  -stun-advertise 服务器公网IP:3478 `
+  -seed-relay-advertise 服务器公网IP:3478 `
+  -name my-win-seed
+```
+
+Windows 服务器还需要在 Windows 防火墙和云服务器安全组中放行入站端口；可用管理员 PowerShell 添加本机防火墙规则：
+
+```powershell
+New-NetFirewallRule -DisplayName "MusicNet Discovery" -Direction Inbound -Protocol TCP -LocalPort 8787 -Action Allow
+New-NetFirewallRule -DisplayName "MusicNet STUN Relay" -Direction Inbound -Protocol UDP -LocalPort 3478 -Action Allow
+```
+
 - 服务器防火墙 / 安全组需放行 **TCP 8787** 与 **UDP 3478**。
 - 其他用户在播放器「节点 → 公网发现服务器」填写 `http://服务器公网IP:8787`，保存后即可连接；填的是**发现服务器地址**，不是某个节点的 IP。
 - `-stun-advertise` 和 `-seed-relay-advertise` 填写外网可达的 `公网IP:3478` 或 `域名:3478`；如果通过 HTTPS 反向代理，必须正确设置这两个参数。
