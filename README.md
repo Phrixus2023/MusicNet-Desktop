@@ -8,6 +8,20 @@
 - 缓存：内容寻址（SHA-256），每段 ≤ 16MB
 - P2P：进程内嵌入 `yaocore`（Yao-Core 的 node / dht / chunk / mdns 等包）
 
+## 界面预览
+
+![MusicNet Desktop 列表与封面](docs/screenshots/lists.png)
+
+| 共享歌单（在线歌单 / 网络热门曲目） | 单曲播放（歌词 / 评论 / 音效） |
+| --- | --- |
+| ![共享歌单](docs/screenshots/shared-playlists.png) | ![单曲播放](docs/screenshots/now-playing.png) |
+
+| 歌单详情 | 关于与多语言 |
+| --- | --- |
+| ![歌单详情](docs/screenshots/playlist-detail.png) | ![关于](docs/screenshots/about.png) |
+
+![P2P 更新](docs/screenshots/p2p-update.png)
+
 ## 功能
 
 | 模块 | 说明 |
