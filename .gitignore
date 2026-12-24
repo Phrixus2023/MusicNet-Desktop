@@ -1,0 +1,23 @@
+# Local build outputs
+/release/
+/musicnet.exe
+/musicnet-cli.exe
+/musicnet-browser.exe
+/musicnet_windows_amd64.syso
+*.exe
+*.dll
+*.syso
+*.part
+
+# Large local prerequisite installer (not needed by the PWA-based desktop build)
+/assets/prereq/
+
+# Runtime data / secrets
+*.db
+*.db-shm
+*.db-wal
+*.log
+/data/
+.env
+*.pem
+*.key

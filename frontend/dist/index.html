@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MusicNet</title>
+  <meta name="theme-color" content="#0e1016">
+  <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="wco-drag" id="wco-drag" aria-hidden="true"></div>
+  <div id="app">
+    <aside class="side">
+      <div class="brand">
+        <img class="logo" src="icon-128.png" alt="MusicNet 图标" data-i18n-alt="MusicNet 图标">
+        <div>
+          <div class="brand-name">MusicNet</div>
+          <div class="brand-sub" data-i18n="P2P 音乐共享">P2P 音乐共享</div>
+        </div>
+      </div>
+      <nav class="nav" id="nav">
+        <button data-view="search" class="active"><span class="ni">⌕</span><span data-i18n="搜索">搜索</span></button>
+        <button data-view="lists"><span class="ni">▤</span><span data-i18n="列表">列表</span></button>
+        <button data-view="shared"><span class="ni">◎</span><span data-i18n="共享歌单">共享歌单</span></button>
+        <button data-view="radio"><span class="ni">◉</span><span data-i18n="电台">电台</span></button>
+        <button data-view="history"><span class="ni">◷</span><span data-i18n="历史">历史</span></button>
+        <button data-view="p2p"><span class="ni">⇄</span><span data-i18n="节点">节点</span></button>
+        <button data-view="update" id="nav-update"><span class="ni">⇩</span><span data-i18n="更新">更新</span><span class="nav-dot" id="nav-update-dot" hidden></span></button>
+        <button data-view="about"><span class="ni">ⓘ</span><span data-i18n="关于">关于</span></button>
+      </nav>
+      <div class="side-foot" id="side-foot"></div>
+    </aside>
+
+    <main class="main" id="view"></main>
+
+    <footer class="player">
+      <div class="seek-row">
+        <span id="p-cur">0:00</span>
+        <input type="range" id="p-seek" min="0" max="1000" step="1" value="0" disabled>
+        <span id="p-dur">0:00</span>
+      </div>
+      <div class="now" id="p-now" title="点击进入正在播放" data-i18n-title="点击进入正在播放" role="button">
+        <div class="cover-wrap now-cover" id="p-cover"><div class="cover-ph">♪</div></div>
+        <div class="now-meta">
+          <div class="now-title" id="p-title" data-i18n="未在播放">未在播放</div>
+          <div class="now-artist" id="p-artist" data-i18n="选择一首歌开始">选择一首歌开始</div>
+          <div class="now-lyric" id="p-lyric" hidden></div>
+        </div>
+        <span class="badge origin" id="p-origin" hidden></span>
+      </div>
+      <div class="controls">
+        <div class="ctrl-row">
+          <button id="p-prev" class="icon-btn" title="上一首" data-i18n-title="上一首"></button>
+          <button id="p-play" class="play-btn" title="播放 / 暂停" data-i18n-title="播放 / 暂停"></button>
+          <button id="p-next" class="icon-btn" title="下一首" data-i18n-title="下一首"></button>
+        </div>
+      </div>
+      <div class="vol">
+        <span class="status-text" id="p-status"></span>
+        <div class="vol-tools">
+          <button id="p-mode" class="icon-btn" title="播放模式" data-i18n-title="播放模式"></button>
+          <button id="p-lrc" class="icon-btn lrc-btn" title="底栏歌词开关" data-i18n-title="底栏歌词开关" aria-pressed="false" data-i18n="词">词</button>
+          <div class="eq-wrap">
+            <button id="p-eq" class="icon-btn eq-btn" title="音效模式" data-i18n-title="音效模式" aria-haspopup="listbox" aria-expanded="false" aria-pressed="false" data-i18n-aria="音效模式"></button>
+            <div class="eq-menu" id="eq-menu" role="listbox" data-i18n-aria="音效模式" hidden></div>
+          </div>
+        </div>
+        <button id="p-mute" class="icon-btn" title="静音" data-i18n-title="静音"></button>
+        <input type="range" id="p-vol" min="0" max="100" step="1" value="80">
+      </div>
+    </footer>
+  </div>
+
+  <div class="np" id="np" hidden>
+    <div class="np-bg" id="np-bg"></div>
+    <header class="np-head">
+      <button class="icon-btn" id="np-close" title="收起（Esc）" data-i18n-title="收起（Esc）"></button>
+      <span class="np-head-title" data-i18n="正在播放">正在播放</span>
+    </header>
+    <div class="np-body">
+      <section class="np-left">
+        <div class="np-disc" id="np-disc"></div>
+        <div class="np-info">
+          <div class="np-title" id="np-title" data-i18n="未在播放">未在播放</div>
+          <div class="np-artist" id="np-artist"></div>
+          <div class="np-meta"><span class="badge origin" id="np-origin" hidden></span></div>
+        </div>
+      </section>
+      <section class="np-right">
+        <div class="np-tabs" id="np-tabs">
+          <button class="np-tab on" data-tab="lyric" data-i18n="歌词">歌词</button>
+          <button class="np-tab" data-tab="comments" data-i18n="评论">评论</button>
+          <button class="np-tab" data-tab="eq" data-i18n="音效">音效</button>
+        </div>
+        <div class="np-pane" id="np-lyric-pane"><div class="np-lyric" id="np-lyric"></div></div>
+        <div class="np-pane" id="np-comments-pane" hidden><div class="np-comments" id="np-comments"></div></div>
+        <div class="np-pane" id="np-eq-pane" hidden><div class="np-eq" id="np-eq"></div></div>
+      </section>
+    </div>
+  </div>
+
+  <!-- 桌面端窗口控制（原生标题栏已隐藏，按钮合并到主界面右上角；浏览器模式不显示） -->
+  <div class="win-drag" id="win-drag" aria-hidden="true"></div>
+  <div class="win-ctrls" id="win-ctrls" aria-label="窗口控制" data-i18n-aria="窗口控制">
+    <button class="win-btn" id="win-min" type="button" title="最小化" aria-label="最小化" data-i18n-title="最小化"></button>
+    <button class="win-btn" id="win-max" type="button" title="最大化" aria-label="最大化" data-i18n-title="最大化"></button>
+    <button class="win-btn close" id="win-close" type="button" title="关闭" aria-label="关闭" data-i18n-title="关闭"></button>
+  </div>
+
+  <div class="modal-root" id="modal-root" hidden></div>
+  <div class="ctx-menu" id="ctx-menu" hidden></div>
+  <div class="toast-wrap" id="toasts"></div>
+  <audio id="audio" preload="auto"></audio>
+  <script src="i18n.js"></script>
+  <script src="i18n/en.js"></script>
+  <script src="i18n/ja.js"></script>
+  <script src="i18n/ko.js"></script>
+  <script src="i18n/ru.js"></script>
+  <script src="i18n/es.js"></script>
+  <script src="hls.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

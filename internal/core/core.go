@@ -1,0 +1,212 @@
+// Package core 负责把各模块按启动顺序装配起来（Wails 窗口与 headless 模式共用）。
+package core
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"musicnet/internal/cache"
+	"musicnet/internal/config"
+	"musicnet/internal/library"
+	"musicnet/internal/p2p"
+	"musicnet/internal/server"
+	"musicnet/internal/source"
+)
+
+// Options 是启动参数。
+type Options struct {
+	DataDir string
+	UDPPort int    // Yao 节点 UDP 端口（0=随机）
+	Name    string // 节点名（写进见面卡）
+	NoMDNS  bool
+	NoP2P   bool
+	Version string
+	// DiscoveryURL 覆盖设置里的公网发现服务器；为空时读取 MUSICNET_DISCOVERY_URL 或 settings.json。
+	DiscoveryURL  string
+	DiscoverySTUN string
+	// RelayOnly 以公网中继/更新源身份运行：启用 Yao 中继转发，不参与 mDNS 与主动拨号，
+	// 但仍登记到发现服务，供旧客户端直接连上来拉取更新包。
+	RelayOnly bool
+	// AdvertiseAddr 是写进本机见面卡的固定可达地址（公网种子使用）。
+	AdvertiseAddr string
+	Logf          func(format string, args ...any)
+}
+
+// localPlaylistsFunc 把本机「我的列表」转换成可发布到 Yao 网络的共享歌单快照。
+func localPlaylistsFunc(lib *library.Library) func() ([]p2p.SharedPlaylist, error) {
+	return func() ([]p2p.SharedPlaylist, error) {
+		lists := lib.Lists()
+		out := make([]p2p.SharedPlaylist, 0, len(lists))
+		for _, l := range lists {
+			items := lib.ListItems(l.Key)
+			tracks := make([]p2p.SharedTrack, 0, len(items))
+			for _, t := range items {
+				tracks = append(tracks, p2p.SharedTrack{
+					Key: t.Key, Source: t.Source, ID: t.ID, Name: t.Name, Artist: t.Artist, Album: t.Album,
+					Duration: t.Duration, Cover: t.Cover, Ext: t.Ext, Bitrate: t.Bitrate, Size: t.Size,
+					Link: t.Link, Raw: t.Raw,
+				})
+			}
+			out = append(out, p2p.SharedPlaylist{
+				ID: l.Key, Name: l.Name, Cover: l.Cover, TrackCount: len(items), UpdatedAt: l.UpdatedAt, Tracks: tracks,
+			})
+		}
+		return out, nil
+	}
+}
+
+// App 持有全部运行时组件。
+type App struct {
+	DataDir  string
+	Settings *config.Store
+	Lib      *library.Library
+	Cache    *cache.Store
+	Src      *source.Manager
+	P2P      *p2p.Service
+	Server   *server.Server
+}
+
+// Start 初始化数据目录、曲库、缓存、Yao 节点与 HTTP 服务。
+func Start(o Options) (*App, error) {
+	if o.Version == "" {
+		o.Version = "0.1.47"
+	}
+	if o.Logf == nil {
+		o.Logf = func(string, ...any) {}
+	}
+	if o.Name == "" {
+		if h, err := os.Hostname(); err == nil && h != "" {
+			o.Name = h
+		} else {
+			o.Name = "MusicNet"
+		}
+	}
+	if err := os.MkdirAll(o.DataDir, 0o755); err != nil {
+		return nil, fmt.Errorf("创建数据目录失败: %w", err)
+	}
+
+	settings, err := config.Open(filepath.Join(o.DataDir, "settings.json"))
+	if err != nil {
+		return nil, fmt.Errorf("读取设置失败: %w", err)
+	}
+
+	// Yao 身份先生成：缓存目录的 catalog.json 要记录本机 node_id。
+	p2pDir := filepath.Join(o.DataDir, "p2p")
+	id, err := p2p.EnsureIdentity(p2pDir)
+	if err != nil {
+		return nil, fmt.Errorf("初始化 Yao 身份失败: %w", err)
+	}
+
+	defaultShareDir := filepath.Join(o.DataDir, "share")
+	st := settings.Get()
+	cacheDir := defaultShareDir
+	if raw := strings.TrimSpace(st.CacheDir); raw != "" {
+		target := strings.TrimSpace(os.ExpandEnv(raw))
+		if abs, aerr := filepath.Abs(target); aerr == nil {
+			target = abs
+		}
+		if cerr := os.MkdirAll(target, 0o755); cerr == nil {
+			cacheDir = target
+		} else {
+			o.Logf("[core] 无法访问设置的缓存目录 %s，暂用默认目录: %v", target, cerr)
+		}
+	}
+	cacheStore, err := cache.Open(cacheDir, id.NodeIDHex())
+	if err != nil && cacheDir != defaultShareDir {
+		o.Logf("[core] 打开缓存目录 %s 失败，回退默认目录: %v", cacheDir, err)
+		cacheDir = defaultShareDir
+		cacheStore, err = cache.Open(defaultShareDir, id.NodeIDHex())
+	}
+	if err != nil {
+		return nil, fmt.Errorf("打开缓存目录失败: %w", err)
+	}
+	cacheStore.SetMaxBytes(st.CacheLimitBytes())
+	if st.CacheLimitGB > 0 {
+		o.Logf("[core] 缓存容量上限 %.2f GB", st.CacheLimitGB)
+	}
+	o.Logf("[core] 缓存目录 %s", cacheDir)
+
+	lib, err := library.Open(o.DataDir)
+	if err != nil {
+		return nil, fmt.Errorf("打开曲库失败: %w", err)
+	}
+
+	src := source.New(st.GDAPI)
+
+	var p2pSvc *p2p.Service
+	if !o.NoP2P {
+		discoveryURL := strings.TrimSpace(o.DiscoveryURL)
+		if discoveryURL == "" {
+			discoveryURL = strings.TrimSpace(os.Getenv("MUSICNET_DISCOVERY_URL"))
+		}
+		if discoveryURL == "" && !o.RelayOnly {
+			discoveryURL = strings.TrimSpace(st.DiscoveryURL)
+		}
+		discoverySTUN := strings.TrimSpace(o.DiscoverySTUN)
+		if discoverySTUN == "" {
+			discoverySTUN = strings.TrimSpace(os.Getenv("MUSICNET_DISCOVERY_STUN"))
+		}
+		p2pSvc, err = p2p.New(p2p.Config{
+			Dir:            p2pDir,
+			DataDir:        o.DataDir,
+			ShareDir:       cacheDir,
+			Store:          cacheStore,
+			Version:        o.Version,
+			UDPPort:        o.UDPPort,
+			Name:           o.Name,
+			DisableMDNS:    o.NoMDNS,
+			DiscoveryURL:   discoveryURL,
+			DiscoverySTUN:  discoverySTUN,
+			RelayOnly:      o.RelayOnly,
+			AdvertiseAddr:  o.AdvertiseAddr,
+			Logf:           o.Logf,
+			LocalPlaylists: localPlaylistsFunc(lib),
+		}, id)
+		if err != nil {
+			// P2P 是增强能力：节点起不来（端口占用等）时降级为纯本地播放器。
+			o.Logf("[core] Yao 节点启动失败，降级为纯本地模式: %v", err)
+			p2pSvc = nil
+		} else {
+			p2pSvc.SetSeeding(st.Seeding)
+			p2pSvc.PublishAsync()
+		}
+	}
+
+	srv := server.New(server.Deps{
+		Version:         o.Version,
+		Lib:             lib,
+		Cache:           cacheStore,
+		Src:             src,
+		P2P:             p2pSvc,
+		Settings:        settings,
+		DefaultCacheDir: defaultShareDir,
+		Logf:            o.Logf,
+	})
+	// 后台识别缓存目录里已有的音乐文件并发布到 Yao 网络，不阻塞窗口启动。
+	srv.StartStartupScan()
+
+	return &App{
+		DataDir:  o.DataDir,
+		Settings: settings,
+		Lib:      lib,
+		Cache:    cacheStore,
+		Src:      src,
+		P2P:      p2pSvc,
+		Server:   srv,
+	}, nil
+}
+
+// Close 按逆序关闭组件。
+func (a *App) Close() {
+	if a == nil {
+		return
+	}
+	if a.P2P != nil {
+		a.P2P.Stop()
+	}
+	if a.Lib != nil {
+		_ = a.Lib.Close()
+	}
+}

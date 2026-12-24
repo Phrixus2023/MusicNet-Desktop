@@ -1,0 +1,1882 @@
+package p2p
+
+// P2P 更新包分发：
+//   - 本机发布：把单个更新包（如 musicnet-0.2.0.exe）保存在 updates/ 下，按 16MB 逻辑段
+//     通过 Yao chunk 层发布（每段内部是 32KB 块），再发布签名的总清单与节点指针
+//     musicnet:update:<nodeID>。磁盘上只保留一个更新包，不产生分片文件。
+//   - 发现：向所有在线节点直问更新指针并验签（清单由节点 Ed25519 私钥签名）。
+//   - 拉取：可同时从多个提供同一更新包的节点拉取不同块，逐块校验并写入单个 .part 临时
+//     文件，完成后校验总分片与整包 SHA-256，再原子重命名为最终更新包，删除临时文件。
+//   - 记录：本机拉取（downloads）与别人从本机拉取（serves）都持久化到 updates/history.json。
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"yaocore/node/chunk"
+	"yaocore/node/dht"
+
+	"musicnet/internal/cache"
+)
+
+const (
+	updateKeyPrefix        = "musicnet:update:"
+	updatePartBytes        = cache.PartSize // 16MB：512 个 32KB 块，清单仍在单帧预算内
+	maxUpdateBytes         = 256 << 20
+	maxUpdateParts         = 16
+	maxUpdateManifestBytes = 1 << 20
+	updateHistoryVersion   = 1
+	maxUpdateHistory       = 200
+	updateRepublishEvery   = 20 * time.Minute
+	updateAutoCheckEvery   = 15 * time.Minute
+	updateAutoCheckDelay   = 15 * time.Second
+	updateDownloadWorkers  = 8
+)
+
+func updateKey(node string) string { return updateKeyPrefix + node }
+
+// UpdatePart 是更新包的一个逻辑分段（≤16MB）的内容承诺。
+type UpdatePart struct {
+	Hash string `json:"hash"`
+	Size int64  `json:"size"`
+}
+
+// UpdateManifest 是更新包的签名总清单（放在 chunk 内容寻址层，由发布节点签名）。
+type UpdateManifest struct {
+	Version     string       `json:"version"`
+	Node        string       `json:"node"`
+	FileName    string       `json:"file_name"`
+	Size        int64        `json:"size"`
+	Hash        string       `json:"hash"`
+	Notes       string       `json:"notes,omitempty"`
+	PublishedAt int64        `json:"published_at"`
+	Parts       []UpdatePart `json:"parts"`
+}
+
+// UpdateLocalInfo 是本机当前共享的更新包信息。
+type UpdateLocalInfo struct {
+	Version     string       `json:"version"`
+	FileName    string       `json:"file_name"`
+	Size        int64        `json:"size"`
+	Hash        string       `json:"hash"`
+	Notes       string       `json:"notes,omitempty"`
+	PublishedAt int64        `json:"published_at"`
+	Parts       []UpdatePart `json:"parts,omitempty"`
+	Path        string       `json:"path,omitempty"`
+}
+
+// UpdatePeerInfo 是节点引用。
+type UpdatePeerInfo struct {
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
+}
+
+// UpdateAvailable 是检查更新发现的新版本。
+type UpdateAvailable struct {
+	Version       string           `json:"version"`
+	FileName      string           `json:"file_name"`
+	Size          int64            `json:"size"`
+	Hash          string           `json:"hash"`
+	Notes         string           `json:"notes,omitempty"`
+	PublishedAt   int64            `json:"published_at"`
+	PublisherID   string           `json:"publisher_id"`
+	PublisherName string           `json:"publisher_name,omitempty"`
+	Peers         []UpdatePeerInfo `json:"peers"`
+}
+
+// UpdateTask 是当前/最近一次更新包下载任务的状态。
+type UpdateTask struct {
+	State       string           `json:"state"` // preparing | downloading | verifying | ready | error
+	Version     string           `json:"version,omitempty"`
+	FileName    string           `json:"file_name,omitempty"`
+	Hash        string           `json:"hash,omitempty"`
+	Total       int64            `json:"total"`
+	Done        int64            `json:"done"`
+	Percent     float64          `json:"percent"`
+	BlocksTotal int              `json:"blocks_total"`
+	BlocksDone  int              `json:"blocks_done"`
+	Peers       []UpdatePeerInfo `json:"peers,omitempty"`
+	Resumed     bool             `json:"resumed,omitempty"`
+	ResumedFrom int64            `json:"resumed_from,omitempty"`
+	StartedAt   int64            `json:"started_at,omitempty"`
+	FinishedAt  int64            `json:"finished_at,omitempty"`
+	SpeedBps    int64            `json:"speed_bps,omitempty"`
+	Path        string           `json:"path,omitempty"`
+	Error       string           `json:"error,omitempty"`
+}
+
+// updateResumeMeta 记录 .part 临时文件对应的版本与整包哈希，防止把旧版本残留误当成本次断点。
+type updateResumeMeta struct {
+	Version  string `json:"version"`
+	Hash     string `json:"hash"`
+	FileName string `json:"file_name"`
+	Size     int64  `json:"size"`
+}
+
+// UpdateDownloadRecord 记录一次本机从其他节点拉取更新包。
+type UpdateDownloadRecord struct {
+	ID         int64            `json:"id"`
+	At         int64            `json:"at"`
+	Version    string           `json:"version"`
+	FileName   string           `json:"file_name,omitempty"`
+	Hash       string           `json:"hash,omitempty"`
+	Bytes      int64            `json:"bytes"`
+	DurationMs int64            `json:"duration_ms"`
+	Peers      []UpdatePeerInfo `json:"peers,omitempty"`
+	PeerIDs    []string         `json:"peer_ids,omitempty"`
+	Path       string           `json:"path,omitempty"`
+	Status     string           `json:"status"` // ok | error
+	Error      string           `json:"error,omitempty"`
+}
+
+// UpdateServeRecord 记录一次其他节点从本机拉取更新包的流量。
+type UpdateServeRecord struct {
+	ID       int64  `json:"id"`
+	At       int64  `json:"at"`
+	PeerID   string `json:"peer_id"`
+	PeerName string `json:"peer_name,omitempty"`
+	Version  string `json:"version"`
+	Bytes    int64  `json:"bytes"`
+	Blocks   int    `json:"blocks"`
+}
+
+// UpdateStatus 是更新页的完整状态。
+type UpdateStatus struct {
+	Enabled        bool                   `json:"enabled"`
+	CurrentVersion string                 `json:"current_version"`
+	Seeding        bool                   `json:"seeding"`
+	Local          *UpdateLocalInfo       `json:"local,omitempty"`
+	Publishing     bool                   `json:"publishing"`
+	PublishDone    int                    `json:"publish_done"`
+	PublishTotal   int                    `json:"publish_total"`
+	PublishError   string                 `json:"publish_error,omitempty"`
+	Checking       bool                   `json:"checking"`
+	CheckedAt      int64                  `json:"checked_at,omitempty"`
+	CheckError     string                 `json:"check_error,omitempty"`
+	Available      *UpdateAvailable       `json:"available,omitempty"`
+	Task           *UpdateTask            `json:"task,omitempty"`
+	Downloads      []UpdateDownloadRecord `json:"downloads"`
+	Serves         []UpdateServeRecord    `json:"serves"`
+}
+
+type updateServeTarget struct {
+	Version string `json:"version"`
+	// Countable 只有更新包本体分块才置 true；版本清单（update.json）和分块清单
+	// 只是其他节点检查更新时读取的元数据，不应算作“本机提供更新包”。
+	Countable bool `json:"-"`
+}
+
+type updateState struct {
+	mu             sync.Mutex
+	local          *UpdateLocalInfo
+	publishing     bool
+	pubDone        int
+	pubTotal       int
+	pubErr         string
+	lastPublished  int64
+	checking       bool
+	checkedAt      int64
+	checkErr       string
+	available      *UpdateAvailable
+	task           *UpdateTask
+	downloadBusy   bool
+	installPending bool
+}
+
+type updateHistoryFile struct {
+	Version   int                    `json:"version"`
+	NextID    int64                  `json:"next_id"`
+	Downloads []UpdateDownloadRecord `json:"downloads"`
+	Serves    []UpdateServeRecord    `json:"serves"`
+}
+
+type pendingUpdateServe struct {
+	rec    UpdateServeRecord
+	lastAt int64
+}
+
+func (s *Service) initUpdate() {
+	if s == nil {
+		return
+	}
+	dir := s.updateDir()
+	_ = os.MkdirAll(filepath.Join(dir, "downloads"), 0o755)
+	s.updHistPath = filepath.Join(dir, "history.json")
+	s.loadUpdateHistory()
+	metaPath := filepath.Join(dir, "update.json")
+	raw, err := os.ReadFile(metaPath)
+	if err != nil {
+		return
+	}
+	var info UpdateLocalInfo
+	if json.Unmarshal(raw, &info) != nil || strings.TrimSpace(info.Version) == "" || strings.TrimSpace(info.FileName) == "" {
+		return
+	}
+	p := filepath.Join(dir, filepath.Base(info.FileName))
+	if st, err := os.Stat(p); err != nil || st.IsDir() || st.Size() <= 0 {
+		return
+	}
+	info.Path = p
+	info.Size = fileSize(p)
+	s.upd.mu.Lock()
+	s.upd.local = &info
+	s.upd.mu.Unlock()
+}
+
+func fileSize(path string) int64 {
+	st, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return st.Size()
+}
+
+func (s *Service) updateDir() string {
+	if s.cfg.DataDir != "" {
+		return filepath.Join(s.cfg.DataDir, "updates")
+	}
+	return filepath.Join(filepath.Dir(s.cfg.Dir), "updates")
+}
+
+func (s *Service) downloadsDir() string { return filepath.Join(s.updateDir(), "downloads") }
+
+// ---------- 版本与文件名 ----------
+
+func normalizeUpdateVersion(v string) (string, error) {
+	v = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v), "v"))
+	if v == "" {
+		return "", errors.New("请填写更新版本号")
+	}
+	parts := strings.Split(v, ".")
+	if len(parts) > 4 {
+		return "", errors.New("版本号格式不正确（示例：0.2.0）")
+	}
+	for _, p := range parts {
+		if p == "" {
+			return "", errors.New("版本号格式不正确（示例：0.2.0）")
+		}
+		for i := 0; i < len(p); i++ {
+			if p[i] < '0' || p[i] > '9' {
+				return "", errors.New("版本号格式不正确（示例：0.2.0）")
+			}
+		}
+	}
+	return v, nil
+}
+
+func parseVersionNums(v string) []int {
+	v = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v), "v"))
+	parts := strings.Split(v, ".")
+	out := make([]int, 0, len(parts))
+	for _, p := range parts {
+		n := 0
+		ok := p != ""
+		for i := 0; i < len(p); i++ {
+			if p[i] < '0' || p[i] > '9' {
+				ok = false
+				break
+			}
+			n = n*10 + int(p[i]-'0')
+		}
+		if !ok {
+			break
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
+func compareVersion(a, b string) int {
+	an, bn := parseVersionNums(a), parseVersionNums(b)
+	if len(an) == 0 || len(bn) == 0 {
+		return strings.Compare(strings.TrimPrefix(a, "v"), strings.TrimPrefix(b, "v"))
+	}
+	n := len(an)
+	if len(bn) > n {
+		n = len(bn)
+	}
+	for i := 0; i < n; i++ {
+		av, bv := 0, 0
+		if i < len(an) {
+			av = an[i]
+		}
+		if i < len(bn) {
+			bv = bn[i]
+		}
+		if av < bv {
+			return -1
+		}
+		if av > bv {
+			return 1
+		}
+	}
+	return 0
+}
+
+func safeFileName(version string) string {
+	var b strings.Builder
+	for _, r := range version {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '.' || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	name := b.String()
+	if name == "" {
+		name = "update"
+	}
+	return "musicnet-" + name + ".exe"
+}
+
+func safePackageName(name, version string) string {
+	name = strings.TrimSpace(filepath.Base(strings.ReplaceAll(strings.TrimSpace(name), "\\", "/")))
+	var b strings.Builder
+	for _, r := range name {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '.' || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	out := strings.Trim(b.String(), ".")
+	if out == "" || !strings.HasSuffix(strings.ToLower(out), ".exe") {
+		return safeFileName(version)
+	}
+	return out
+}
+
+func isSetupPackage(path string) bool {
+	return strings.Contains(strings.ToLower(filepath.Base(path)), "setup")
+}
+
+func hashFileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// PrepareInstallUpdate 校验已下载完成的更新包，并启动一个后台替换助手：
+// 用户关闭当前播放器窗口、旧进程退出后，助手会把新版本 exe 覆盖到当前程序位置并重新启动。
+// 这样浏览器/PWA 窗口不需要被强杀，也不会留下两个播放器实例。
+func (s *Service) PrepareInstallUpdate() error {
+	if s == nil {
+		return errors.New("P2P 节点未启用")
+	}
+	s.upd.mu.Lock()
+	if s.upd.installPending {
+		s.upd.mu.Unlock()
+		return errors.New("已准备安装，关闭播放器窗口后会自动替换并重启")
+	}
+	task := s.upd.task
+	if task == nil || task.State != "ready" || strings.TrimSpace(task.Path) == "" {
+		s.upd.mu.Unlock()
+		return errors.New("请先下载完成并校验更新包")
+	}
+	src, wantHash, version := task.Path, task.Hash, task.Version
+	s.upd.mu.Unlock()
+
+	st, err := os.Stat(src)
+	if err != nil || st.IsDir() || st.Size() <= 0 {
+		return errors.New("更新包文件不存在或已损坏")
+	}
+	gotHash, err := hashFileSHA256(src)
+	if err != nil {
+		return fmt.Errorf("校验更新包失败: %w", err)
+	}
+	if wantHash != "" && !strings.EqualFold(gotHash, wantHash) {
+		return errors.New("更新包哈希校验失败，请重新下载")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("无法定位当前程序: %w", err)
+	}
+	if resolved, rerr := filepath.EvalSymlinks(exe); rerr == nil {
+		exe = resolved
+	}
+	if sameFilePath(src, exe) {
+		return errors.New("更新包与当前程序相同，无需安装")
+	}
+	if isSetupPackage(src) {
+		installLog := filepath.Join(s.updateDir(), "install.log")
+		if err := scheduleRunInstallerOnExit(os.Getpid(), src, exe, version, installLog); err != nil {
+			return fmt.Errorf("准备自动安装失败: %w", err)
+		}
+	} else if err := scheduleReplaceOnExit(os.Getpid(), src, exe); err != nil {
+		return fmt.Errorf("准备自动安装失败: %w", err)
+	}
+	s.upd.mu.Lock()
+	s.upd.installPending = true
+	s.upd.mu.Unlock()
+	s.cfg.Logf("[update] 已准备自动安装 v%s：关闭播放器窗口后将运行安装包并重新启动", version)
+	return nil
+}
+
+func sameFilePath(a, b string) bool {
+	aa, err1 := filepath.Abs(a)
+	bb, err2 := filepath.Abs(b)
+	if err1 != nil || err2 != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
+	}
+	if strings.EqualFold(aa, bb) {
+		return true
+	}
+	ra, err1 := filepath.EvalSymlinks(aa)
+	rb, err2 := filepath.EvalSymlinks(bb)
+	return err1 == nil && err2 == nil && strings.EqualFold(ra, rb)
+}
+
+// ---------- 自动共享当前运行版本 ----------
+
+// findUpdateInstaller 查找与当前版本匹配的 NSIS 安装包（Setup.exe）。
+// 找不到时不做自动共享：更新包必须是安装包，不能退回共享裸程序 exe（否则客户端无法正常覆盖升级）。
+func (s *Service) findUpdateInstaller(exe, ver string) string {
+	// 安装包文件名有两种常见来源：
+	// 1) GitHub Release 资产：MusicNet-Desktop-v<ver>-windows-amd64-Setup.exe
+	// 2) P2P 更新/自动共享保存：musicnet-<ver>-Setup.exe
+	// 通过 P2P 更新时，安装器会把自己原样复制到 publish 目录，文件名是第 2 种，
+	// 因此这里必须同时兼容两种命名，不能只认 GitHub 资产名。
+	names := []string{
+		fmt.Sprintf("MusicNet-Desktop-v%s-windows-amd64-Setup.exe", ver),
+		fmt.Sprintf("musicnet-%s-Setup.exe", ver),
+		fmt.Sprintf("MusicNet-%s-Setup.exe", ver),
+	}
+	var candidates []string
+	if env := strings.TrimSpace(os.Getenv("MUSICNET_UPDATE_INSTALLER")); env != "" {
+		candidates = append(candidates, env)
+	}
+	dirs := []string{filepath.Join(s.updateDir(), "publish")}
+	exeDir := filepath.Dir(exe)
+	dirs = append(dirs, exeDir, filepath.Join(exeDir, "release"))
+	for _, dir := range dirs {
+		if dir == "" {
+			continue
+		}
+		for _, name := range names {
+			candidates = append(candidates, filepath.Join(dir, name))
+		}
+	}
+	for _, p := range candidates {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Size() > 0 {
+			return p
+		}
+	}
+	// 兜底：扫描上述目录，接受带版本号且包含 Setup 的安装包文件名。
+	for _, dir := range dirs {
+		if dir == "" {
+			continue
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			lower := strings.ToLower(e.Name())
+			if !strings.HasSuffix(lower, ".exe") || !strings.Contains(lower, "setup") {
+				continue
+			}
+			if !containsVersionToken(lower, ver) {
+				continue
+			}
+			p := filepath.Join(dir, e.Name())
+			if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Size() > 0 {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+func containsVersionToken(name, ver string) bool {
+	name = strings.ToLower(name)
+	ver = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(ver), "v"))
+	if ver == "" {
+		return false
+	}
+	for _, token := range []string{"v" + ver, ver} {
+		offset := 0
+		for {
+			i := strings.Index(name[offset:], token)
+			if i < 0 {
+				break
+			}
+			pos := offset + i
+			end := pos + len(token)
+			beforeOK := pos == 0 || name[pos-1] < '0' || name[pos-1] > '9'
+			afterOK := end == len(name) || name[end] < '0' || name[end] > '9'
+			if beforeOK && afterOK {
+				return true
+			}
+			offset = pos + 1
+		}
+	}
+	return false
+}
+
+// startAutoShareSelf 在节点启动后异步把当前版本的更新包共享到 Yao 网络。
+func (s *Service) startAutoShareSelf() {
+	if s == nil || strings.TrimSpace(s.cfg.Version) == "" {
+		return
+	}
+	go s.autoShareSelf()
+}
+
+// startAutoUpdateCheck 后台定期向在线节点查询更新，让侧边栏提示无需打开更新页也能出现。
+func (s *Service) startAutoUpdateCheck() {
+	if s == nil {
+		return
+	}
+	go func() {
+		delay := time.NewTimer(updateAutoCheckDelay)
+		defer delay.Stop()
+		select {
+		case <-s.closed:
+			return
+		case <-delay.C:
+		}
+		s.autoCheckUpdate()
+		tick := time.NewTicker(updateAutoCheckEvery)
+		defer tick.Stop()
+		for {
+			select {
+			case <-s.closed:
+				return
+			case <-tick.C:
+				s.autoCheckUpdate()
+			}
+		}
+	}()
+}
+
+// autoCheckUpdate 只在存在在线节点且当前没有手动检查任务时静默查询更新。
+func (s *Service) autoCheckUpdate() {
+	if s == nil || s.node == nil {
+		return
+	}
+	s.mu.Lock()
+	ids := make([]string, 0, len(s.peers))
+	for id, p := range s.peers {
+		if p.card != nil {
+			ids = append(ids, id)
+		}
+	}
+	s.mu.Unlock()
+	if len(ids) == 0 {
+		return
+	}
+	hasOnline := false
+	for _, id := range ids {
+		if st := s.node.SessionState(id); st == "alive" {
+			hasOnline = true
+			break
+		}
+	}
+	if !hasOnline {
+		return
+	}
+	s.upd.mu.Lock()
+	checking := s.upd.checking
+	var prev *UpdateAvailable
+	if s.upd.available != nil {
+		cp := *s.upd.available
+		cp.Peers = append([]UpdatePeerInfo(nil), s.upd.available.Peers...)
+		prev = &cp
+	}
+	s.upd.mu.Unlock()
+	if checking {
+		return
+	}
+	// 后台查询失败时保留之前已发现的更新，避免网络瞬断让侧边栏提示闪烁消失；
+	// 如果能正常完成查询且没有更高版本，CheckUpdate 会把 available 清空。
+	if _, err := s.CheckUpdate(); err != nil && prev != nil {
+		s.upd.mu.Lock()
+		if s.upd.available == nil {
+			s.upd.available = prev
+			s.upd.checkErr = ""
+		}
+		s.upd.mu.Unlock()
+	}
+}
+
+func (s *Service) autoShareSelf() {
+	exe, err := os.Executable()
+	if err == nil {
+		if resolved, rerr := filepath.EvalSymlinks(exe); rerr == nil {
+			exe = resolved
+		}
+	}
+	ver := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s.cfg.Version), "v"))
+	if ver == "" {
+		return
+	}
+	fail := func(err error) {
+		s.upd.mu.Lock()
+		s.upd.publishing = false
+		s.upd.pubErr = err.Error()
+		s.upd.mu.Unlock()
+		s.cfg.Logf("[update] 自动共享当前版本失败: %v", err)
+	}
+	if err != nil {
+		fail(fmt.Errorf("无法定位当前程序文件: %w", err))
+		return
+	}
+	pkg := s.findUpdateInstaller(exe, ver)
+	if pkg == "" {
+		fail(fmt.Errorf("未找到 v%s 的 Setup 安装包，跳过自动共享（更新包必须是安装包）", ver))
+		return
+	}
+	fileName := safePackageName(fmt.Sprintf("musicnet-%s-Setup.exe", ver), ver)
+	st, err := os.Stat(pkg)
+	if err != nil || st.IsDir() || st.Size() <= 0 {
+		fail(errors.New("无法读取更新包文件"))
+		return
+	}
+	if st.Size() > maxUpdateBytes {
+		fail(fmt.Errorf("更新包过大（%.1f MB，上限 %d MB）", float64(st.Size())/(1<<20), maxUpdateBytes>>20))
+		return
+	}
+	s.upd.mu.Lock()
+	if s.upd.publishing {
+		s.upd.mu.Unlock()
+		return
+	}
+	s.upd.publishing = true
+	s.upd.pubDone = 0
+	s.upd.pubTotal = 0
+	s.upd.pubErr = ""
+	s.upd.mu.Unlock()
+
+	dir := s.updateDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		fail(fmt.Errorf("创建更新目录失败: %w", err))
+		return
+	}
+	target := filepath.Join(dir, fileName)
+	tmp := target + ".new"
+	sum, size, parts, err := copyAndHashUpdate(pkg, tmp)
+	if err != nil {
+		_ = os.Remove(tmp)
+		fail(err)
+		return
+	}
+	if len(parts) > maxUpdateParts {
+		_ = os.Remove(tmp)
+		fail(fmt.Errorf("更新包分段过多（%d 段，上限 %d 段）", len(parts), maxUpdateParts))
+		return
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		_ = os.Remove(tmp)
+		fail(fmt.Errorf("保存当前版本文件失败: %w", err))
+		return
+	}
+	// 只保留一个可见更新包：删除 updates 根目录里旧版本的 musicnet-*.exe。
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			name := e.Name()
+			if name == fileName || !strings.HasPrefix(strings.ToLower(name), "musicnet-") || !strings.HasSuffix(strings.ToLower(name), ".exe") {
+				continue
+			}
+			_ = os.Remove(filepath.Join(dir, name))
+		}
+	}
+	info := &UpdateLocalInfo{
+		Version: ver, FileName: fileName, Size: size, Hash: sum,
+		PublishedAt: time.Now().UnixMilli(), Parts: parts, Path: target,
+	}
+	if err := s.saveLocalUpdate(info); err != nil {
+		fail(fmt.Errorf("保存更新元数据失败: %w", err))
+		return
+	}
+	s.upd.mu.Lock()
+	s.upd.local = info
+	s.upd.pubDone = 0
+	s.upd.pubTotal = len(parts) + 1
+	s.upd.mu.Unlock()
+	if err := s.publishUpdateNetwork(info); err != nil {
+		fail(fmt.Errorf("发布当前版本失败: %w", err))
+		return
+	}
+	s.upd.mu.Lock()
+	s.upd.publishing = false
+	s.upd.lastPublished = time.Now().UnixMilli()
+	s.upd.pubErr = ""
+	s.upd.mu.Unlock()
+	s.cfg.Logf("[update] 已自动共享当前版本 v%s（%.1f MB，%d 段，更新包 %s）", info.Version, float64(info.Size)/(1<<20), len(info.Parts), info.FileName)
+}
+
+func copyAndHashUpdate(src, tmp string) (string, int64, []UpdatePart, error) {
+	in, err := os.Open(src)
+	if err != nil {
+		return "", 0, nil, fmt.Errorf("打开更新包失败: %w", err)
+	}
+	defer in.Close()
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return "", 0, nil, fmt.Errorf("创建临时更新包失败: %w", err)
+	}
+	whole := sha256.New()
+	buf := make([]byte, 1<<20)
+	var parts []UpdatePart
+	var partLen int64
+	partHash := sha256.New()
+	var total int64
+	flushPart := func() {
+		if partLen <= 0 {
+			return
+		}
+		parts = append(parts, UpdatePart{Hash: hex.EncodeToString(partHash.Sum(nil)), Size: partLen})
+		partLen = 0
+		partHash.Reset()
+	}
+	for {
+		n, rerr := in.Read(buf)
+		if n > 0 {
+			if _, err := out.Write(buf[:n]); err != nil {
+				out.Close()
+				return "", 0, nil, fmt.Errorf("写入临时更新包失败: %w", err)
+			}
+			whole.Write(buf[:n])
+			partHash.Write(buf[:n])
+			partLen += int64(n)
+			total += int64(n)
+			if total > maxUpdateBytes {
+				out.Close()
+				return "", 0, nil, fmt.Errorf("更新包过大（上限 %d MB）", maxUpdateBytes>>20)
+			}
+			if partLen >= updatePartBytes {
+				flushPart()
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			out.Close()
+			return "", 0, nil, fmt.Errorf("读取更新包失败: %w", rerr)
+		}
+	}
+	flushPart()
+	if err := out.Sync(); err != nil {
+		out.Close()
+		return "", 0, nil, fmt.Errorf("刷盘更新包失败: %w", err)
+	}
+	if err := out.Close(); err != nil {
+		return "", 0, nil, fmt.Errorf("关闭临时更新包失败: %w", err)
+	}
+	return hex.EncodeToString(whole.Sum(nil)), total, parts, nil
+}
+
+func (s *Service) saveLocalUpdate(info *UpdateLocalInfo) error {
+	dir := s.updateDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	cp := *info
+	cp.Path = ""
+	data, err := json.MarshalIndent(cp, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(dir, "update.json.tmp")
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(dir, "update.json"))
+}
+
+// publishUpdateNetwork 把更新包的各分段、总清单与指针发布到本机存储（通过 Yao 网络直问提供）。
+func (s *Service) publishUpdateNetwork(info *UpdateLocalInfo) error {
+	s.updPublishMu.Lock()
+	defer s.updPublishMu.Unlock()
+	owner := s.identity.NodeIDHex()
+	pub := &bridgePublisher{s: s}
+	serve := map[string]updateServeTarget{}
+	register := func(man *chunk.Manifest, countable bool) {
+		// 分块清单本身只是元数据，不单独计入提供流量；只有更新包分块才计费。
+		serve[dht.StoreKey(chunk.FileKey(man.FileID))] = updateServeTarget{Version: info.Version}
+		chunkTarget := updateServeTarget{Version: info.Version, Countable: countable}
+		for _, ch := range man.Chunks {
+			serve[dht.StoreKey(chunk.ChunkKey(ch))] = chunkTarget
+		}
+	}
+	registerPart := func(man *chunk.Manifest) { register(man, true) }
+	registerMeta := func(man *chunk.Manifest) { register(man, false) }
+	f, err := os.Open(info.Path)
+	if err != nil {
+		return fmt.Errorf("打开更新包失败: %w", err)
+	}
+	defer f.Close()
+	var offset int64
+	for i, part := range info.Parts {
+		data := make([]byte, part.Size)
+		if _, err := io.ReadFull(io.NewSectionReader(f, offset, part.Size), data); err != nil {
+			return fmt.Errorf("读取第 %d/%d 段失败: %w", i+1, len(info.Parts), err)
+		}
+		offset += part.Size
+		if err := s.publishBlob(pub, owner, part.Hash, fmt.Sprintf("update-part-%d.bin", i), data, manifestTTL, registerPart); err != nil {
+			return fmt.Errorf("发布第 %d/%d 段失败: %w", i+1, len(info.Parts), err)
+		}
+		s.upd.mu.Lock()
+		s.upd.pubDone = i + 1
+		s.upd.mu.Unlock()
+	}
+	manifest := UpdateManifest{
+		Version: info.Version, Node: owner, FileName: info.FileName, Size: info.Size, Hash: info.Hash,
+		Notes: info.Notes, PublishedAt: info.PublishedAt, Parts: info.Parts,
+	}
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256(data)
+	hash := hex.EncodeToString(sum[:])
+	if err := s.publishBlob(pub, owner, hash, "update.json", data, manifestTTL, registerMeta); err != nil {
+		return fmt.Errorf("发布更新清单失败: %w", err)
+	}
+	ptr, _ := json.Marshal(catalogPointer{Node: owner, Hash: hash, Size: int64(len(data)), UpdatedAt: info.PublishedAt})
+	if _, err := pub.Publish(updateKey(owner), ptr, manifestTTL); err != nil {
+		return fmt.Errorf("发布更新指针失败: %w", err)
+	}
+	s.updateServeMu.Lock()
+	s.updateServeKeys = serve
+	s.updateServeMu.Unlock()
+	s.upd.mu.Lock()
+	s.upd.pubDone = len(info.Parts) + 1
+	s.upd.mu.Unlock()
+	return nil
+}
+
+// maybeRepublishUpdate 在后台刷新本机更新包的 TTL（由发布循环调用）。
+func (s *Service) maybeRepublishUpdate() {
+	if s == nil || !s.Seeding() {
+		return
+	}
+	s.upd.mu.Lock()
+	if s.upd.local == nil || s.upd.publishing {
+		s.upd.mu.Unlock()
+		return
+	}
+	if s.upd.lastPublished > 0 && time.Since(time.UnixMilli(s.upd.lastPublished)) < updateRepublishEvery {
+		s.upd.mu.Unlock()
+		return
+	}
+	meta := *s.upd.local
+	s.upd.publishing = true
+	s.upd.pubDone = 0
+	s.upd.pubTotal = len(meta.Parts) + 1
+	s.upd.pubErr = ""
+	s.upd.mu.Unlock()
+	go func() {
+		err := s.publishUpdateNetwork(&meta)
+		s.upd.mu.Lock()
+		s.upd.publishing = false
+		if err != nil {
+			s.upd.pubErr = err.Error()
+		} else {
+			s.upd.lastPublished = time.Now().UnixMilli()
+			s.upd.pubErr = ""
+			s.cfg.Logf("[update] 已续期发布更新包 v%s", meta.Version)
+		}
+		s.upd.mu.Unlock()
+	}()
+}
+
+// ---------- 发现与校验 ----------
+
+func validUpdatePart(p UpdatePart) bool {
+	return isHex64(p.Hash) && p.Size > 0 && p.Size <= updatePartBytes
+}
+
+func validUpdateManifest(peerID string, m *UpdateManifest) error {
+	if m == nil {
+		return errors.New("更新清单为空")
+	}
+	if m.Node != peerID {
+		return errors.New("更新清单归属不符")
+	}
+	if strings.TrimSpace(m.Version) == "" {
+		return errors.New("更新清单版本为空")
+	}
+	if !isHex64(m.Hash) || m.Size <= 0 || m.Size > maxUpdateBytes {
+		return errors.New("更新清单文件信息非法")
+	}
+	if len(m.Parts) == 0 || len(m.Parts) > maxUpdateParts {
+		return errors.New("更新清单分段数量非法")
+	}
+	var sum int64
+	for _, p := range m.Parts {
+		if !validUpdatePart(p) {
+			return errors.New("更新清单分段信息非法")
+		}
+		sum += p.Size
+	}
+	if sum != m.Size {
+		return errors.New("更新清单分段长度与总大小不符")
+	}
+	return nil
+}
+
+// fetchUpdateManifest 从指定节点取回并校验其更新清单。
+func (s *Service) fetchUpdateManifest(peerID string, dial bool) (*UpdateManifest, error) {
+	card := s.peerCard(peerID)
+	if card == nil {
+		return nil, errors.New("缺少该节点见面卡")
+	}
+	pub, err := card.Ed25519PublicBytes()
+	if err != nil {
+		return nil, fmt.Errorf("节点公钥无效: %w", err)
+	}
+	if dial && s.node.SessionState(peerID) != "alive" {
+		if err := s.dialCard(card, 5*time.Second); err != nil {
+			return nil, fmt.Errorf("连接节点失败: %w", err)
+		}
+	}
+	rawPtr, err := s.fetchKeyFor(peerID, true)(updateKey(peerID))
+	if err != nil {
+		return nil, errors.New("节点尚未发布更新包")
+	}
+	var ptr catalogPointer
+	if err := json.Unmarshal(rawPtr, &ptr); err != nil || ptr.Node != peerID || !isHex64(ptr.Hash) || ptr.Size <= 0 || ptr.Size > maxUpdateManifestBytes {
+		return nil, errors.New("更新指针非法")
+	}
+	fetcher := fetchFn(s.fetchKeyFor(peerID, true))
+	m, err := chunk.FetchManifest(fetcher, ptr.Hash)
+	if err != nil {
+		return nil, fmt.Errorf("取更新清单失败: %w", err)
+	}
+	if m.Pub != peerID || m.FileID != ptr.Hash || m.Size != ptr.Size {
+		return nil, errors.New("更新清单与指针不符")
+	}
+	if err := m.Verify(pub); err != nil {
+		return nil, fmt.Errorf("更新清单验签失败: %w", err)
+	}
+	data, err := chunk.AssembleBlocks(fetcher, m, ptr.Hash, ptr.Size)
+	if err != nil {
+		return nil, fmt.Errorf("取更新清单内容失败: %w", err)
+	}
+	var mf UpdateManifest
+	if err := json.Unmarshal(data, &mf); err != nil {
+		return nil, errors.New("更新清单解析失败")
+	}
+	if err := validUpdateManifest(peerID, &mf); err != nil {
+		return nil, err
+	}
+	return &mf, nil
+}
+
+// CheckUpdate 查询所有在线节点的更新包，返回高于当前版本的最新版本（没有则返回 nil）。
+func (s *Service) CheckUpdate() (*UpdateAvailable, error) {
+	if s == nil {
+		return nil, errors.New("P2P 节点未启用")
+	}
+	s.upd.mu.Lock()
+	if s.upd.checking {
+		s.upd.mu.Unlock()
+		return nil, errors.New("正在检查更新")
+	}
+	s.upd.checking = true
+	s.upd.checkErr = ""
+	s.upd.mu.Unlock()
+
+	s.mu.Lock()
+	ids := make([]string, 0, len(s.peers))
+	for id, p := range s.peers {
+		if p.card != nil {
+			ids = append(ids, id)
+		}
+	}
+	s.mu.Unlock()
+
+	type found struct {
+		peerID string
+		name   string
+		mf     *UpdateManifest
+		err    error
+	}
+	resultsCh := make(chan found, len(ids))
+	for _, id := range ids {
+		id := id
+		go func() {
+			f := found{peerID: id, name: s.peerDisplayName(id)}
+			f.mf, f.err = s.fetchUpdateManifest(id, true)
+			resultsCh <- f
+		}()
+	}
+	// 在线节点列表里可能还有刚下线的节点（发现服务 TTL 3 分钟），拨号失败一次要等十几秒。
+	// 检查更新以“先拿到的可用结果”为准：最多等 5 秒，一旦发现更高版本再多等 0.7 秒收集其他提供节点。
+	const checkOverallTimeout = 5 * time.Second
+	const checkNewerGrace = 700 * time.Millisecond
+	overall := time.NewTimer(checkOverallTimeout)
+	defer overall.Stop()
+	var graceC <-chan time.Time
+	var graceTimer *time.Timer
+	results := make([]found, 0, len(ids))
+	pending := len(ids)
+	for pending > 0 {
+		select {
+		case r := <-resultsCh:
+			results = append(results, r)
+			pending--
+			isNewer := r.err == nil && r.mf != nil && (s.cfg.Version == "" || compareVersion(r.mf.Version, s.cfg.Version) > 0)
+			if isNewer && graceTimer == nil {
+				graceTimer = time.NewTimer(checkNewerGrace)
+				graceC = graceTimer.C
+			}
+		case <-graceC:
+			pending = 0
+		case <-overall.C:
+			pending = 0
+		}
+	}
+	if graceTimer != nil {
+		graceTimer.Stop()
+	}
+
+	var newer []found
+	var errs []string
+	for _, r := range results {
+		if r.err != nil {
+			if !strings.Contains(r.err.Error(), "尚未发布更新包") {
+				errs = append(errs, shortID(r.peerID)+": "+r.err.Error())
+			}
+			continue
+		}
+		if r.mf != nil && (s.cfg.Version == "" || compareVersion(r.mf.Version, s.cfg.Version) > 0) {
+			newer = append(newer, r)
+		}
+	}
+	var avail *UpdateAvailable
+	if len(newer) > 0 {
+		sort.SliceStable(newer, func(i, j int) bool {
+			c := compareVersion(newer[i].mf.Version, newer[j].mf.Version)
+			if c != 0 {
+				return c > 0
+			}
+			if newer[i].mf.PublishedAt != newer[j].mf.PublishedAt {
+				return newer[i].mf.PublishedAt > newer[j].mf.PublishedAt
+			}
+			return newer[i].peerID < newer[j].peerID
+		})
+		best := newer[0].mf
+		pub := UpdatePeerInfo{ID: newer[0].peerID, Name: newer[0].name}
+		peers := []UpdatePeerInfo{pub}
+		seen := map[string]bool{newer[0].peerID: true}
+		for _, r := range newer[1:] {
+			if r.mf.Version == best.Version && r.mf.Hash == best.Hash && !seen[r.peerID] {
+				seen[r.peerID] = true
+				peers = append(peers, UpdatePeerInfo{ID: r.peerID, Name: r.name})
+			}
+		}
+		pubName := newer[0].name
+		if pubName == "" {
+			pubName = "节点 " + shortID(newer[0].peerID)
+		}
+		avail = &UpdateAvailable{
+			Version: best.Version, FileName: best.FileName, Size: best.Size, Hash: best.Hash, Notes: best.Notes,
+			PublishedAt: best.PublishedAt, PublisherID: newer[0].peerID, PublisherName: pubName, Peers: peers,
+		}
+	}
+	var checkErr string
+	if len(ids) == 0 {
+		checkErr = "还没有发现在线节点"
+	} else if avail == nil && len(results) == 0 {
+		checkErr = "检查更新超时：在线节点暂时没有响应，请稍后再试"
+	} else if avail == nil && len(errs) == len(results) && len(errs) > 0 {
+		checkErr = strings.Join(errs, "; ")
+	}
+	s.upd.mu.Lock()
+	s.upd.checking = false
+	s.upd.checkedAt = time.Now().UnixMilli()
+	s.upd.available = avail
+	s.upd.checkErr = checkErr
+	s.upd.mu.Unlock()
+	if checkErr != "" {
+		return nil, errors.New(checkErr)
+	}
+	return avail, nil
+}
+
+// ---------- 多节点并发下载 ----------
+
+func (s *Service) StartUpdateDownload(version, hash string) error {
+	if s == nil {
+		return errors.New("P2P 节点未启用")
+	}
+	version = strings.TrimSpace(version)
+	hash = strings.TrimSpace(hash)
+	if version == "" {
+		return errors.New("缺少更新版本")
+	}
+	s.upd.mu.Lock()
+	if s.upd.downloadBusy {
+		s.upd.mu.Unlock()
+		return errors.New("已有更新包正在下载")
+	}
+	var av *UpdateAvailable
+	if s.upd.available != nil && (hash == "" || s.upd.available.Hash == hash) && s.upd.available.Version == version {
+		cp := *s.upd.available
+		cp.Peers = append([]UpdatePeerInfo(nil), s.upd.available.Peers...)
+		av = &cp
+	}
+	if av == nil {
+		s.upd.mu.Unlock()
+		return errors.New("没有找到可下载的更新版本，请先检查更新")
+	}
+	s.upd.downloadBusy = true
+	s.upd.task = &UpdateTask{
+		State: "preparing", Version: version, FileName: av.FileName, Hash: av.Hash, Total: av.Size,
+		Peers: av.Peers, StartedAt: time.Now().UnixMilli(), Percent: 0,
+	}
+	s.upd.mu.Unlock()
+	go s.runUpdateDownload(*av)
+	return nil
+}
+
+type updateBlock struct {
+	partIdx int
+	offset  int64
+	length  int
+	hash    string
+}
+
+type updateProvider struct {
+	peer  UpdatePeerInfo
+	chunk map[int]*chunk.Manifest // part index → manifest signed by this peer
+}
+
+func (s *Service) runUpdateDownload(av UpdateAvailable) {
+	started := time.Now()
+	finishErr := func(err error) {
+		path := ""
+		var taskCopy *UpdateTask
+		s.upd.mu.Lock()
+		if s.upd.task != nil {
+			s.upd.task.State = "error"
+			s.upd.task.Error = err.Error()
+			s.upd.task.FinishedAt = time.Now().UnixMilli()
+			s.upd.task.SpeedBps = speedBps(s.upd.task.Done, started)
+			cp := *s.upd.task
+			taskCopy = &cp
+		}
+		s.upd.downloadBusy = false
+		s.upd.mu.Unlock()
+		if taskCopy != nil {
+			path = taskCopy.Path
+		}
+		s.recordDownload(UpdateDownloadRecord{
+			Version: av.Version, FileName: av.FileName, Hash: av.Hash, Bytes: 0,
+			DurationMs: time.Since(started).Milliseconds(), Peers: av.Peers, Path: path, Status: "error", Error: err.Error(),
+		})
+		s.cfg.Logf("[update] 下载更新包 v%s 失败: %v", av.Version, err)
+	}
+	// 1) 取并验证更新清单（优先从提供该版本的节点取）。
+	var mf *UpdateManifest
+	var lastErr error
+	for _, p := range av.Peers {
+		got, err := s.fetchUpdateManifest(p.ID, true)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if got.Version != av.Version || got.Hash != av.Hash {
+			lastErr = errors.New("节点提供的更新版本与检查结果不符")
+			continue
+		}
+		mf = got
+		break
+	}
+	if mf == nil {
+		if lastErr == nil {
+			lastErr = errors.New("没有可用的更新提供节点")
+		}
+		finishErr(fmt.Errorf("获取更新清单失败: %w", lastErr))
+		return
+	}
+	// 2) 收集每个分段的可用提供节点及其分段清单。
+	providerMap := map[string]*updateProvider{}
+	for _, p := range av.Peers {
+		providerMap[p.ID] = &updateProvider{peer: p, chunk: map[int]*chunk.Manifest{}}
+	}
+	partProviders := make([][]*updateProvider, len(mf.Parts))
+	partManifests := make([]*chunk.Manifest, len(mf.Parts))
+	for i, part := range mf.Parts {
+		for _, p := range av.Peers {
+			prov := providerMap[p.ID]
+			man, err := s.fetchUpdatePartManifest(p.ID, part)
+			if err != nil {
+				continue
+			}
+			prov.chunk[i] = man
+			partProviders[i] = append(partProviders[i], prov)
+			if partManifests[i] == nil {
+				partManifests[i] = man
+			}
+		}
+		if len(partProviders[i]) == 0 {
+			finishErr(fmt.Errorf("第 %d/%d 段没有可用节点提供", i+1, len(mf.Parts)))
+			return
+		}
+	}
+	// 3) 展开所有块，计算全局偏移与长度。
+	var blocks []updateBlock
+	var globalOff int64
+	totalBlocks := 0
+	for i, part := range mf.Parts {
+		man := partManifests[i]
+		bs := man.ChunkSize
+		if bs <= 0 {
+			bs = chunk.ChunkSize
+		}
+		if len(man.Chunks) == 0 {
+			finishErr(fmt.Errorf("第 %d/%d 段清单为空", i+1, len(mf.Parts)))
+			return
+		}
+		for bi, ch := range man.Chunks {
+			length := bs
+			if bi == len(man.Chunks)-1 {
+				length = int(part.Size - int64(bi)*int64(bs))
+			}
+			if length <= 0 || length > bs {
+				finishErr(fmt.Errorf("第 %d/%d 段块长度非法", i+1, len(mf.Parts)))
+				return
+			}
+			blocks = append(blocks, updateBlock{partIdx: i, offset: globalOff + int64(bi)*int64(bs), length: length, hash: ch})
+		}
+		globalOff += part.Size
+		totalBlocks += len(man.Chunks)
+	}
+	totalBytes := mf.Size
+	s.upd.mu.Lock()
+	if s.upd.task != nil {
+		s.upd.task.State = "downloading"
+		s.upd.task.Total = totalBytes
+		s.upd.task.BlocksTotal = totalBlocks
+	}
+	s.upd.mu.Unlock()
+
+	dir := s.downloadsDir()
+	_ = os.MkdirAll(dir, 0o755)
+	finalName := safePackageName(av.FileName, av.Version)
+	finalPath := filepath.Join(dir, finalName)
+	tmpPath := finalPath + ".part"
+	metaPath := tmpPath + ".meta"
+	tmpName := filepath.Base(tmpPath)
+	metaName := filepath.Base(metaPath)
+	// 清理旧的已完成包与其他残留，但保留本次可能可续传的 .part/.meta。
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			name := e.Name()
+			if name == finalName || name == tmpName || name == metaName {
+				continue
+			}
+			_ = os.Remove(filepath.Join(dir, name))
+		}
+	}
+	meta := updateResumeMeta{Version: av.Version, Hash: av.Hash, FileName: finalName, Size: totalBytes}
+	resumed := false
+	var resumedBytes int64
+	var doneBlocks []bool
+	if rm, ok := readUpdateResumeMeta(metaPath); ok &&
+		rm.Version == av.Version && rm.Hash == av.Hash && rm.FileName == finalName && rm.Size == totalBytes {
+		if st, err := os.Stat(tmpPath); err == nil && !st.IsDir() && st.Size() == totalBytes {
+			if rf, err := os.OpenFile(tmpPath, os.O_RDWR, 0o755); err == nil {
+				doneBlocks, resumedBytes = verifyUpdatePartial(rf, blocks)
+				_ = rf.Close()
+				if resumedBytes > 0 {
+					resumed = true
+				}
+			}
+		}
+	}
+	if !resumed {
+		doneBlocks = make([]bool, len(blocks))
+		_ = os.Remove(tmpPath)
+		_ = os.Remove(metaPath)
+	}
+	var f *os.File
+	var err error
+	if resumed {
+		f, err = os.OpenFile(tmpPath, os.O_RDWR, 0o755)
+		if err == nil {
+			if st, serr := f.Stat(); serr != nil || st.Size() != totalBytes {
+				_ = f.Close()
+				f = nil
+				err = errors.New("临时文件大小与目标不符")
+			}
+		}
+		if err != nil {
+			resumed = false
+			resumedBytes = 0
+			doneBlocks = make([]bool, len(blocks))
+			_ = os.Remove(tmpPath)
+			_ = os.Remove(metaPath)
+		}
+	}
+	if f == nil {
+		f, err = os.OpenFile(tmpPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o755)
+		if err != nil {
+			finishErr(fmt.Errorf("创建临时更新包失败: %w", err))
+			return
+		}
+		if err := f.Truncate(totalBytes); err != nil {
+			_ = f.Close()
+			_ = os.Remove(tmpPath)
+			_ = os.Remove(metaPath)
+			finishErr(fmt.Errorf("预分配更新包失败: %w", err))
+			return
+		}
+	}
+	if err := writeUpdateResumeMeta(metaPath, meta); err != nil {
+		_ = f.Close()
+		finishErr(fmt.Errorf("保存断点信息失败: %w", err))
+		return
+	}
+	pending := make([]updateBlock, 0, len(blocks))
+	for i, b := range blocks {
+		if i < len(doneBlocks) && doneBlocks[i] {
+			continue
+		}
+		pending = append(pending, b)
+	}
+	if resumed {
+		s.upd.mu.Lock()
+		if s.upd.task != nil {
+			s.upd.task.Resumed = true
+			s.upd.task.ResumedFrom = resumedBytes
+			s.upd.task.Done = resumedBytes
+			s.upd.task.BlocksDone = len(blocks) - len(pending)
+			if totalBytes > 0 {
+				s.upd.task.Percent = float64(resumedBytes) * 100 / float64(totalBytes)
+			}
+		}
+		s.upd.mu.Unlock()
+		s.cfg.Logf("[update] 检测到可续传的更新包 v%s：已校验 %d/%d 块（%.1f%%），从断点继续",
+			av.Version, len(blocks)-len(pending), len(blocks), float64(resumedBytes)*100/float64(totalBytes))
+	}
+
+	// 4) 多个节点并发提供不同块：每个块优先取当前分段的可用节点，失败自动换节点。
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var next int64 = -1
+	var firstErr error
+	var errOnce sync.Once
+	var wg sync.WaitGroup
+	blocksToFetch := pending
+	workers := updateDownloadWorkers
+	// 只有一个提供节点（典型是 1Mbps 的公网种子）时，多路并发 32KB 的 UDP RPC
+	// 响应会形成大突发分片丢包，整块只能等超时重试，实测吞吐反而掉到十几 KB/s。
+	// 单路按块顺序拉取最稳，配合块级超时重试可跑满慢速链路。
+	if len(av.Peers) <= 1 && workers > 1 {
+		workers = 1
+	}
+	if len(blocksToFetch) < workers {
+		workers = len(blocksToFetch)
+	}
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for {
+				if ctx.Err() != nil {
+					return
+				}
+				idx := int(atomic.AddInt64(&next, 1))
+				if idx >= len(blocksToFetch) {
+					return
+				}
+				b := blocksToFetch[idx]
+				provs := partProviders[b.partIdx]
+				start := (worker + idx) % len(provs)
+				var data []byte
+				var last error
+				for attempt := 0; attempt < len(provs); attempt++ {
+					prov := provs[(start+attempt)%len(provs)]
+					v, err := s.fetchUpdateBlock(prov.peer.ID, b.hash)
+					if err != nil {
+						last = err
+						continue
+					}
+					if len(v) != b.length {
+						last = fmt.Errorf("块长度不符（%d != %d）", len(v), b.length)
+						continue
+					}
+					sum := sha256.Sum256(v)
+					if hex.EncodeToString(sum[:]) != b.hash {
+						last = errors.New("块哈希不匹配")
+						continue
+					}
+					data = v
+					break
+				}
+				if data == nil {
+					// 最后再走 DHT 通用查找兜底（其他在线节点可能缓存了该块）。
+					v, err := s.br.Fetch(chunk.ChunkKey(b.hash), s.params)
+					if err == nil && len(v) == b.length {
+						sum := sha256.Sum256(v)
+						if hex.EncodeToString(sum[:]) == b.hash {
+							data = v
+						}
+					}
+					if data == nil {
+						if last == nil {
+							last = err
+						}
+						if last == nil {
+							last = errors.New("没有可用节点返回该块")
+						}
+						errOnce.Do(func() { firstErr = fmt.Errorf("第 %d 块拉取失败: %w", idx+1, last) })
+						cancel()
+						return
+					}
+				}
+				if _, err := f.WriteAt(data, b.offset); err != nil {
+					errOnce.Do(func() { firstErr = fmt.Errorf("写入更新包失败: %w", err) })
+					cancel()
+					return
+				}
+				s.upd.mu.Lock()
+				if s.upd.task != nil {
+					s.upd.task.Done += int64(len(data))
+					s.upd.task.BlocksDone++
+					if s.upd.task.Total > 0 {
+						s.upd.task.Percent = float64(s.upd.task.Done) * 100 / float64(s.upd.task.Total)
+					}
+					sessionDone := s.upd.task.Done
+					if s.upd.task.Resumed {
+						sessionDone -= s.upd.task.ResumedFrom
+					}
+					s.upd.task.SpeedBps = speedBps(sessionDone, started)
+				}
+				s.upd.mu.Unlock()
+			}
+		}(w)
+	}
+	wg.Wait()
+	if firstErr != nil {
+		_ = f.Close()
+		// 保留 .part 与断点元数据，下次点击下载/重试时校验已完成的块并继续。
+		finishErr(firstErr)
+		return
+	}
+
+	// 5) 校验每段哈希与整包 SHA-256，然后原子重命名为单个更新包。
+	s.upd.mu.Lock()
+	if s.upd.task != nil {
+		s.upd.task.State = "verifying"
+		s.upd.task.Percent = 100
+	}
+	s.upd.mu.Unlock()
+	for i, part := range mf.Parts {
+		buf := make([]byte, part.Size)
+		var off int64
+		for _, mp := range mf.Parts[:i] {
+			off += mp.Size
+		}
+		if _, err := f.ReadAt(buf, off); err != nil && err != io.EOF {
+			_ = f.Close()
+			_ = os.Remove(tmpPath)
+			_ = os.Remove(metaPath)
+			finishErr(fmt.Errorf("读取第 %d 段校验失败: %w", i+1, err))
+			return
+		}
+		sum := sha256.Sum256(buf)
+		if hex.EncodeToString(sum[:]) != part.Hash {
+			_ = f.Close()
+			_ = os.Remove(tmpPath)
+			_ = os.Remove(metaPath)
+			finishErr(fmt.Errorf("第 %d/%d 段哈希校验失败", i+1, len(mf.Parts)))
+			return
+		}
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		_ = os.Remove(metaPath)
+		finishErr(fmt.Errorf("校验整包失败: %w", err))
+		return
+	}
+	hash := sha256.New()
+	if _, err := io.Copy(hash, f); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		_ = os.Remove(metaPath)
+		finishErr(fmt.Errorf("计算整包哈希失败: %w", err))
+		return
+	}
+	if hex.EncodeToString(hash.Sum(nil)) != mf.Hash {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		_ = os.Remove(metaPath)
+		finishErr(errors.New("整包哈希校验失败（内容与清单不符）"))
+		return
+	}
+	_ = f.Close()
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		_ = os.Remove(tmpPath)
+		_ = os.Remove(metaPath)
+		finishErr(fmt.Errorf("保存更新包失败: %w", err))
+		return
+	}
+	_ = os.Remove(metaPath)
+	// 清理下载目录中的其他旧包，只保留这一个完整更新包。
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() && e.Name() != finalName {
+				_ = os.Remove(filepath.Join(dir, e.Name()))
+			}
+		}
+	}
+	elapsed := time.Since(started)
+	s.upd.mu.Lock()
+	if s.upd.task != nil {
+		s.upd.task.State = "ready"
+		s.upd.task.FileName = finalName
+		s.upd.task.Done = mf.Size
+		s.upd.task.Percent = 100
+		s.upd.task.BlocksDone = totalBlocks
+		s.upd.task.Path = finalPath
+		s.upd.task.FinishedAt = time.Now().UnixMilli()
+		s.upd.task.SpeedBps = speedBps(mf.Size, started)
+	}
+	s.upd.downloadBusy = false
+	s.upd.mu.Unlock()
+	peerIDs := make([]string, 0, len(av.Peers))
+	for _, p := range av.Peers {
+		peerIDs = append(peerIDs, p.ID)
+	}
+	s.recordDownload(UpdateDownloadRecord{
+		Version: av.Version, FileName: finalName, Hash: mf.Hash, Bytes: mf.Size,
+		DurationMs: elapsed.Milliseconds(), Peers: av.Peers, PeerIDs: peerIDs, Path: finalPath, Status: "ok",
+	})
+	s.cfg.Logf("[update] 已下载更新包 v%s（%.1f MB，%.1fs，%d 个提供节点）到 %s", av.Version, float64(mf.Size)/(1<<20), elapsed.Seconds(), len(av.Peers), finalPath)
+}
+
+func writeUpdateResumeMeta(path string, meta updateResumeMeta) error {
+	data, err := json.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func readUpdateResumeMeta(path string) (updateResumeMeta, bool) {
+	var meta updateResumeMeta
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return meta, false
+	}
+	if json.Unmarshal(raw, &meta) != nil {
+		return meta, false
+	}
+	return meta, true
+}
+
+// verifyUpdatePartial 扫描已有 .part 文件：逐块按清单哈希校验，只有校验通过的块才算可续传进度。
+func verifyUpdatePartial(f *os.File, blocks []updateBlock) ([]bool, int64) {
+	done := make([]bool, len(blocks))
+	var doneBytes int64
+	for i, b := range blocks {
+		if b.length <= 0 {
+			continue
+		}
+		buf := make([]byte, b.length)
+		n, err := f.ReadAt(buf, b.offset)
+		if (err != nil && err != io.EOF) || n != len(buf) {
+			continue
+		}
+		sum := sha256.Sum256(buf)
+		if hex.EncodeToString(sum[:]) == b.hash {
+			done[i] = true
+			doneBytes += int64(b.length)
+		}
+	}
+	return done, doneBytes
+}
+
+func speedBps(done int64, started time.Time) int64 {
+	sec := time.Since(started).Seconds()
+	if sec < 0.2 || done <= 0 {
+		return 0
+	}
+	return int64(float64(done) / sec)
+}
+
+func (s *Service) fetchUpdateBlock(peerID, hash string) ([]byte, error) {
+	// 公网种子节点可能只有 1Mbps 带宽，多块并发时单块 RPC 超过默认 3 秒很常见；
+	// 更新块单独使用更长超时并重试，避免慢速更新源在几十块后偶发超时导致整包失败。
+	const blockTimeout = 6 * time.Second
+	var lastErr error
+	for attempt := 0; attempt < 4; attempt++ {
+		resp, err := s.br.Call(peerID, &dht.RPC{Type: dht.TypeFindValue, Target: dht.StoreKey(chunk.ChunkKey(hash))}, blockTimeout)
+		if err == nil {
+			if resp == nil || len(resp.Value) == 0 {
+				lastErr = errors.New("节点没有该块")
+			} else {
+				return resp.Value, nil
+			}
+		} else {
+			lastErr = err
+		}
+		if attempt < 3 {
+			time.Sleep(time.Duration(attempt+1) * 250 * time.Millisecond)
+		}
+	}
+	return nil, lastErr
+}
+
+func (s *Service) fetchUpdatePartManifest(peerID string, part UpdatePart) (*chunk.Manifest, error) {
+	card := s.peerCard(peerID)
+	if card == nil {
+		return nil, errors.New("缺少节点见面卡")
+	}
+	pub, err := card.Ed25519PublicBytes()
+	if err != nil {
+		return nil, err
+	}
+	fetcher := fetchFn(s.fetchKeyFor(peerID, true))
+	man, err := chunk.FetchManifest(fetcher, part.Hash)
+	if err != nil {
+		return nil, err
+	}
+	if man.Pub != peerID || man.FileID != part.Hash || man.Size != part.Size {
+		return nil, errors.New("分段清单与更新清单不符")
+	}
+	if err := man.Verify(pub); err != nil {
+		return nil, err
+	}
+	bs := man.ChunkSize
+	if bs <= 0 {
+		bs = chunk.ChunkSize
+	}
+	want := int((part.Size + int64(bs) - 1) / int64(bs))
+	if want <= 0 || len(man.Chunks) != want {
+		return nil, errors.New("分段清单块数量非法")
+	}
+	return man, nil
+}
+
+// ---------- 状态与记录 ----------
+
+func (s *Service) UpdateStatus() UpdateStatus {
+	st := UpdateStatus{Enabled: true, Seeding: s.Seeding()}
+	if s == nil {
+		st.Enabled = false
+		st.Downloads = []UpdateDownloadRecord{}
+		st.Serves = []UpdateServeRecord{}
+		return st
+	}
+	st.CurrentVersion = s.cfg.Version
+	s.upd.mu.Lock()
+	if s.upd.local != nil {
+		cp := *s.upd.local
+		cp.Parts = append([]UpdatePart(nil), s.upd.local.Parts...)
+		st.Local = &cp
+	}
+	st.Publishing = s.upd.publishing
+	st.PublishDone = s.upd.pubDone
+	st.PublishTotal = s.upd.pubTotal
+	st.PublishError = s.upd.pubErr
+	st.Checking = s.upd.checking
+	st.CheckedAt = s.upd.checkedAt
+	st.CheckError = s.upd.checkErr
+	if s.upd.available != nil {
+		cp := *s.upd.available
+		cp.Peers = append([]UpdatePeerInfo(nil), s.upd.available.Peers...)
+		st.Available = &cp
+	}
+	if s.upd.task != nil {
+		cp := *s.upd.task
+		cp.Peers = append([]UpdatePeerInfo(nil), s.upd.task.Peers...)
+		st.Task = &cp
+	}
+	s.upd.mu.Unlock()
+	st.Downloads, st.Serves = s.updateHistorySnapshot()
+	return st
+}
+
+func (s *Service) updateHistorySnapshot() ([]UpdateDownloadRecord, []UpdateServeRecord) {
+	s.updHistMu.Lock()
+	defer s.updHistMu.Unlock()
+	dl := append([]UpdateDownloadRecord(nil), s.updHist.Downloads...)
+	for i := range dl {
+		dl[i].Peers = append([]UpdatePeerInfo(nil), dl[i].Peers...)
+		dl[i].PeerIDs = append([]string(nil), dl[i].PeerIDs...)
+	}
+	sv := filterUpdateServes(append([]UpdateServeRecord(nil), s.updHist.Serves...))
+	if dl == nil {
+		dl = []UpdateDownloadRecord{}
+	}
+	if sv == nil {
+		sv = []UpdateServeRecord{}
+	}
+	return dl, sv
+}
+
+func (s *Service) recordDownload(rec UpdateDownloadRecord) {
+	if s == nil {
+		return
+	}
+	now := time.Now().UnixMilli()
+	if rec.At == 0 {
+		rec.At = now
+	}
+	s.updHistMu.Lock()
+	s.updHist.NextID++
+	rec.ID = s.updHist.NextID
+	s.updHist.Downloads = append([]UpdateDownloadRecord{rec}, s.updHist.Downloads...)
+	if len(s.updHist.Downloads) > maxUpdateHistory {
+		s.updHist.Downloads = s.updHist.Downloads[:maxUpdateHistory]
+	}
+	s.saveUpdateHistoryLocked()
+	s.updHistMu.Unlock()
+}
+
+func (s *Service) loadUpdateHistory() {
+	s.updHistMu.Lock()
+	defer s.updHistMu.Unlock()
+	s.updHist = updateHistoryFile{Version: updateHistoryVersion, Downloads: []UpdateDownloadRecord{}, Serves: []UpdateServeRecord{}}
+	data, err := os.ReadFile(s.updHistPath)
+	if err != nil {
+		return
+	}
+	var f updateHistoryFile
+	if json.Unmarshal(data, &f) != nil {
+		return
+	}
+	if f.Downloads == nil {
+		f.Downloads = []UpdateDownloadRecord{}
+	}
+	if f.Serves == nil {
+		f.Serves = []UpdateServeRecord{}
+	}
+	// 旧版本会把其他节点检查更新时读取 update.json 清单的流量也记成“本机提供记录”
+	// （只有 1~2 块、几百字节），这里顺手清理掉这类历史噪声记录。
+	f.Serves = filterUpdateServes(f.Serves)
+	f.Version = updateHistoryVersion
+	s.updHist = f
+}
+
+// filterUpdateServes 过滤旧版本误记的版本清单查询记录；真实更新包分块每条都 >= 32KB。
+func filterUpdateServes(in []UpdateServeRecord) []UpdateServeRecord {
+	out := make([]UpdateServeRecord, 0, len(in))
+	for _, r := range in {
+		if r.Blocks <= 2 && r.Bytes < 4096 {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func (s *Service) saveUpdateHistoryLocked() {
+	if s.updHistPath == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(s.updHistPath), 0o755); err != nil {
+		return
+	}
+	data, err := json.MarshalIndent(s.updHist, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := s.updHistPath + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, s.updHistPath)
+}
+
+// noteUpdateServed 累计其他节点从本机拉取更新包的流量，空闲 2.5 秒后落一条记录。
+func (s *Service) noteUpdateServed(fromID string, target updateServeTarget, bytes int64) {
+	if s == nil || fromID == "" || bytes <= 0 {
+		return
+	}
+	now := time.Now().UnixMilli()
+	key := fromID + "|" + target.Version
+	peerName := s.peerDisplayName(fromID)
+	s.updHistMu.Lock()
+	p := s.updPendingServes[key]
+	if p == nil {
+		p = &pendingUpdateServe{rec: UpdateServeRecord{
+			At: now, PeerID: fromID, PeerName: peerName, Version: target.Version,
+		}}
+		s.updPendingServes[key] = p
+	}
+	if p.rec.PeerName == "" && peerName != "" {
+		p.rec.PeerName = peerName
+	}
+	p.rec.Bytes += bytes
+	p.rec.Blocks++
+	p.rec.At = now
+	p.lastAt = now
+	if s.updHistTimer != nil {
+		s.updHistTimer.Stop()
+	}
+	s.updHistTimer = time.AfterFunc(2500*time.Millisecond, s.flushUpdateServes)
+	s.updHistMu.Unlock()
+}
+
+func (s *Service) flushUpdateServes() {
+	s.updHistMu.Lock()
+	defer s.updHistMu.Unlock()
+	if len(s.updPendingServes) == 0 {
+		return
+	}
+	keys := make([]string, 0, len(s.updPendingServes))
+	for k := range s.updPendingServes {
+		keys = append(keys, k)
+	}
+	for i := 0; i < len(keys); i++ {
+		for j := i + 1; j < len(keys); j++ {
+			if s.updPendingServes[keys[j]].rec.At < s.updPendingServes[keys[i]].rec.At {
+				keys[i], keys[j] = keys[j], keys[i]
+			}
+		}
+	}
+	for _, k := range keys {
+		rec := s.updPendingServes[k].rec
+		if rec.Bytes <= 0 {
+			continue
+		}
+		s.updHist.NextID++
+		rec.ID = s.updHist.NextID
+		s.updHist.Serves = append([]UpdateServeRecord{rec}, s.updHist.Serves...)
+	}
+	s.updPendingServes = map[string]*pendingUpdateServe{}
+	if len(s.updHist.Serves) > maxUpdateHistory {
+		s.updHist.Serves = s.updHist.Serves[:maxUpdateHistory]
+	}
+	s.saveUpdateHistoryLocked()
+}
