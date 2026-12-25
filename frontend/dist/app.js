@@ -93,6 +93,7 @@
     current: null, // { track, hash, ext, origin, peer, peerName }
     prep: { active: false, phase: '', progress: 0, note: '', error: '' },
     playing: false,
+    failStreak: 0, // 连续播放失败次数（自动跳过用，成功开始播放后清零）
     playMode: 'repeat', // repeat 列表循环 | single 单曲循环 | shuffle 列表随机 | order 顺序播放
     showLyric: false, // 底栏歌词开关：开启后在底栏直接显示当前歌词行
     eqPreset: 'off', // 音效模式：off/pop/rock/classical/jazz/bass/vocal/electronic/soft
@@ -2103,8 +2104,11 @@
     else radioFail(station, '电台直播源暂时无法连接，请切换其他电台或稍后重试');
   }
 
-  async function playTrack(track, queue) {
+  async function playTrack(track, queue, opts) {
     if (!track) return;
+    opts = opts || {};
+    // 由「无法播放自动跳过」触发的下一首要保留连续失败计数，避免整张歌单都不可用时无限循环。
+    if (!opts.keepFailStreak) S.failStreak = 0;
     stopRadioLink();
     S.radio.buffering = false;
     S.radio.currentId = null;
@@ -2168,6 +2172,7 @@
         return;
       }
       // done
+      S.failStreak = 0;
       S.prep = { active: false, phase: 'done', progress: 100, note: job.note || '', error: '' };
       S.current = { track, hash: job.hash, ext: job.ext, origin: job.origin, peer: job.peer || '', peerName: job.peer_name || '', stream: streamStarted, streamGen: seenGen };
       track.cached = true;
@@ -2200,10 +2205,26 @@
 
   function prepFail(msg, note) {
     const err = msg ? T(msg) : T('播放失败');
+    const failedTrack = S.current && S.current.track;
+    const failedName = failedTrack && failedTrack.name ? failedTrack.name : T('这首歌');
     S.prep = { active: false, phase: 'error', progress: 100, note: note || '', error: err };
     S.playing = false;
     updatePlayerProgress();
     reportNowPlaying();
+    const n = Array.isArray(S.queue) ? S.queue.length : 0;
+    if (n > 1) {
+      S.failStreak = (S.failStreak || 0) + 1;
+      if (S.failStreak < n) {
+        const advanced = nextTrack(true, { keepFailStreak: true, forceAdvance: true });
+        if (advanced) {
+          toast(T('「{name}」无法播放，已自动跳到下一首', { name: failedName }));
+          return;
+        }
+      } else {
+        toast(T('当前歌单里的歌曲都无法播放，已停止'));
+        return;
+      }
+    }
     toast(err);
   }
 
@@ -2216,37 +2237,41 @@
     return r;
   }
 
-  function nextTrack(auto) {
-    if (S.current && S.current.kind === 'radio') return;
+  function nextTrack(auto, opts) {
+    opts = opts || {};
+    if (S.current && S.current.kind === 'radio') return false;
     const n = S.queue.length;
-    if (!n) return;
+    if (!n) return false;
     const mode = S.playMode || 'repeat';
-    // 单曲循环：播完自动从头重播，不重新准备音频
-    if (auto && mode === 'single') {
+    // 单曲循环：播完自动从头重播，不重新准备音频；因无法播放而跳过时按列表循环处理。
+    const effectiveMode = (opts.forceAdvance && mode === 'single') ? 'repeat' : mode;
+    const nextOpts = { keepFailStreak: !!opts.keepFailStreak };
+    if (auto && effectiveMode === 'single') {
       if (S.current && S.current.hash && !S.prep.active) {
         try { audio.currentTime = 0; } catch (_) { /* ignore */ }
         audio.play().catch(() => {});
       }
-      return;
+      return false;
     }
-    if (mode === 'shuffle') {
+    if (effectiveMode === 'shuffle') {
       const i = shuffleIndex();
-      if (S.queue[i]) { S.queueIndex = i; playTrack(S.queue[i], S.queue); }
-      return;
+      if (S.queue[i]) { S.queueIndex = i; playTrack(S.queue[i], S.queue, nextOpts); return true; }
+      return false;
     }
-    if (mode === 'order') {
+    if (effectiveMode === 'order') {
       // 顺序播放：依次往下，到末尾自动停止；手动点下一首在末尾不动作
       for (let i = S.queueIndex + 1; i < n; i++) {
-        if (S.queue[i]) { S.queueIndex = i; playTrack(S.queue[i], S.queue); return; }
+        if (S.queue[i]) { S.queueIndex = i; playTrack(S.queue[i], S.queue, nextOpts); return true; }
       }
       if (auto) { S.playing = false; updatePlayerProgress(); refreshPlayingRows(); }
-      return;
+      return false;
     }
     // repeat（列表循环）以及 single 模式下手动点下一首：环绕到下一首
     for (let k = 1; k <= n; k++) {
       const i = (S.queueIndex + k) % n;
-      if (S.queue[i]) { S.queueIndex = i; playTrack(S.queue[i], S.queue); return; }
+      if (S.queue[i]) { S.queueIndex = i; playTrack(S.queue[i], S.queue, nextOpts); return true; }
     }
+    return false;
   }
 
   function prevTrack() {
@@ -3318,7 +3343,7 @@
       if (lv.list) lv.list.track_count = lv.tracks.length;
       if (removed) refreshListsQuiet();
       renderView();
-      toast('已移出列表');
+      toast(T('已移出歌单'));
     } catch (e) { toast(e.message); }
   }
 
@@ -3328,6 +3353,7 @@
     audio.removeAttribute('src');
     audio.load();
     S.playing = false;
+    S.failStreak = 0;
     S.current = null;
     S.prep = { active: false, phase: '', progress: 0, note: '', error: '' };
     updatePlayer();
@@ -3355,7 +3381,7 @@
       refreshListsQuiet();
       refreshStatus();
       if (S.view === 'list') renderView();
-      toast(r.removed ? T('已移出列表并删除本地文件（{size}）', { size: fmtBytes(r.freed) }) : '已移出列表（这首歌没有本地缓存文件）');
+      toast(r.removed ? T('已移出歌单并删除本地文件（{size}）', { size: fmtBytes(r.freed) }) : T('已移出歌单（这首歌没有本地缓存文件）'));
     } catch (e) {
       closeModal();
       if (S.view === 'list') renderView();
@@ -3591,8 +3617,8 @@
     ];
     if (ctx === 'list') {
       items.push({ sep: true });
-      items.push({ mact: 'menu-remove-list', label: T('移出列表') });
-      items.push({ mact: 'menu-remove-delete', label: T('移出列表并删除文件'), danger: true });
+      items.push({ mact: 'menu-remove-list', label: T('移出歌单') });
+      items.push({ mact: 'menu-remove-delete', label: T('移出歌单并删除文件'), danger: true });
     }
     S.menu = { ctx, key };
     fillCtxMenu(items);
@@ -3644,7 +3670,7 @@
       const track = ctxTracks(m.ctx).find((t) => t.key === m.key);
       openModal({
         type: 'confirm-remove-delete',
-        title: '移出列表并删除文件',
+        title: '移出歌单并删除文件',
         key: m.key,
         name: track ? track.name : T('这首歌'),
         cached: !!(track && track.cached),
@@ -4752,7 +4778,13 @@
       if (S.current && S.current.kind === 'radio') { S.radio.buffering = true; updatePlayerProgress(); }
     });
     audio.addEventListener('playing', () => {
-      if (S.current && S.current.kind === 'radio') { S.playing = true; S.radio.buffering = false; S.prep.error = ''; radioRetryCount = 0; updatePlayerProgress(); refreshPlayingRows(); }
+      if (S.current && S.current.kind === 'radio') {
+        S.playing = true; S.radio.buffering = false; S.prep.error = ''; radioRetryCount = 0;
+        updatePlayerProgress(); refreshPlayingRows();
+      } else {
+        // 真正开始出声才算本次播放成功，清零连续失败计数。
+        S.failStreak = 0;
+      }
     });
     audio.addEventListener('loadedmetadata', () => {
       if (S.current && S.current.kind === 'radio') return;

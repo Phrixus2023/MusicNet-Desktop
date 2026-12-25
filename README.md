@@ -27,7 +27,7 @@
 | 模块 | 说明 |
 | --- | --- |
 | 搜索 | 多平台切换；单曲 / 歌单两种结果；点击即播 |
-| 播放 | 底部播放条（上一首 / 播放暂停 / 下一首 / 进度拖动 / 音量 / 静音）；队列跟随所在列表 |
+| 播放 | 底部播放条（上一首 / 播放暂停 / 下一首 / 进度拖动 / 音量 / 静音）；队列跟随所在列表；播放全部或连续播放时遇到音源失效 / 无法解析的歌曲会自动跳到下一首（连续整张歌单都失败时停止并提示，避免死循环） |
 | 播放解析优先级 | 本地缓存（含本机其它音源的同曲复用）→ 在线节点 P2P 取回（同曲目键精确匹配优先，未命中则跨源同曲匹配）→ 在线音源下载（所选音源解析地址或下载失败时，自动到其它平台按「歌名+歌手 → 纯歌手 → 同名专辑逐曲」多级查找同一录音重试，兼容 JOOX 罗马音歌名与简繁署名差异），下载后落本地缓存并回填做种；未缓存的 P2P 取回与在线下载支持边下边播，首批音频到达即开始播放 |
 | 收藏 | 收藏 / 取消收藏歌曲与歌单，收藏页分「歌曲 / 歌单」 |
 | 播放历史 | 自动记录（同一首 60 秒内去重，保留最近 500 条），可一键清空 |
@@ -138,7 +138,7 @@ go mod tidy
 
 # 桌面版（Go 本地服务 + 系统浏览器/PWA，Windows GUI 子系统）
 $env:CGO_ENABLED = "0"
-go build -tags "desktop,production" -trimpath -ldflags "-H windowsgui -s -w -X main.version=0.1.50" -o musicnet.exe .
+go build -tags "desktop,production" -trimpath -ldflags "-H windowsgui -s -w -X main.version=0.1.51" -o musicnet.exe .
 
 # headless 版（浏览器访问 / 自动化测试）
 go build -o musicnet-cli.exe .
@@ -152,7 +152,7 @@ go build -trimpath -ldflags "-s -w" -o musicnet-discovery.exe .\cmd\musicnet-dis
 发行安装包使用 NSIS 制作（`installer/musicnet.nsi`），按当前用户安装到 `%LOCALAPPDATA%\Programs\MusicNet`，无需管理员权限，也不需要安装 WebView2 Runtime；安装包只包含 Go 核心 exe 与文档，离线即可完成安装。安装成功后创建开始菜单 / 桌面快捷方式与卸载项；首次启动会以独立应用窗口打开播放器，并可一键安装 PWA 独立窗口。
 
 ```powershell
-# 先按上面的发行参数构建到 release\MusicNet-Desktop-v0.1.50-windows-amd64\musicnet.exe
+# 先按上面的发行参数构建到 release\MusicNet-Desktop-v0.1.51-windows-amd64\musicnet.exe
 makensis installer\musicnet.nsi
 ```
 

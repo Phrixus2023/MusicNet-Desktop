@@ -538,5 +538,12 @@ window.I18N_DICTS.es = {
   "共享正在听（让网络看到我在听什么）": "Compartir «Escuchando ahora» (mostrar a la red lo que escucho)",
   "进入该节点的共享歌单": "Entrar en las listas compartidas de este nodo",
   "正在查找并播放「{name}」…": "Buscando y reproduciendo «{name}»…",
-  "没有找到「{name}」的可播放音源": "No se encontró una fuente reproducible para «{name}»"
+  "没有找到「{name}」的可播放音源": "No se encontró una fuente reproducible para «{name}»",
+  "移出歌单": "Quitar de la lista",
+  "移出歌单并删除文件": "Quitar de la lista y eliminar archivo",
+  "「{name}」无法播放，已自动跳到下一首": "No se puede reproducir «{name}»; se saltó a la siguiente canción",
+  "当前歌单里的歌曲都无法播放，已停止": "No se puede reproducir ninguna canción de esta lista. Reproducción detenida.",
+  "已移出歌单": "Quitado de la lista",
+  "已移出歌单并删除本地文件（{size}）": "Quitado de la lista y eliminado el archivo local ({size})",
+  "已移出歌单（这首歌没有本地缓存文件）": "Quitado de la lista (esta canción no tiene archivo en caché local)"
 };

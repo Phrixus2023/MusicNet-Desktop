@@ -538,5 +538,12 @@ window.I18N_DICTS.en = {
   "共享正在听（让网络看到我在听什么）": "Share Now Playing (show the network what I'm listening to)",
   "进入该节点的共享歌单": "Open this node's shared playlists",
   "正在查找并播放「{name}」…": "Searching and playing “{name}”…",
-  "没有找到「{name}」的可播放音源": "No playable source found for “{name}”"
+  "没有找到「{name}」的可播放音源": "No playable source found for “{name}”",
+  "移出歌单": "Remove from playlist",
+  "移出歌单并删除文件": "Remove from playlist and delete file",
+  "「{name}」无法播放，已自动跳到下一首": "“{name}” can’t be played; skipped to the next track",
+  "当前歌单里的歌曲都无法播放，已停止": "None of the tracks in this playlist can be played. Stopped.",
+  "已移出歌单": "Removed from playlist",
+  "已移出歌单并删除本地文件（{size}）": "Removed from playlist and deleted local file ({size})",
+  "已移出歌单（这首歌没有本地缓存文件）": "Removed from playlist (this track has no local cached file)"
 };
