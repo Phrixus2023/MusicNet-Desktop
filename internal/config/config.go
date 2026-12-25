@@ -45,6 +45,9 @@ type Settings struct {
 	// DiscoveryURL 是公网节点发现服务器地址（如 https://musicnet.example.com）；
 	// 默认使用内置发现服务器；显式留空时只使用局域网 mDNS 与手动见面卡。
 	DiscoveryURL string `json:"discovery_url"`
+	// ShareNowPlaying 控制是否把本机当前正在播放的曲目摘要（只含歌名/歌手/专辑/封面）
+	// 发布到 Yao 网络，供其他节点在「共享歌单 → 正在听」里查看。
+	ShareNowPlaying bool `json:"share_now_playing"`
 }
 
 // CacheLimitBytes 把 GB 上限换算为字节数；0 表示不限。
@@ -57,13 +60,14 @@ func (s Settings) CacheLimitBytes() int64 {
 
 func defaults() Settings {
 	return Settings{
-		Quality:      QualityHigh,
-		Platform:     "netease",
-		P2PEnabled:   true,
-		Seeding:      true,
-		GDAPI:        DefaultGDAPI,
-		Language:     "system",
-		DiscoveryURL: DefaultDiscoveryURL,
+		Quality:         QualityHigh,
+		Platform:        "netease",
+		P2PEnabled:      true,
+		Seeding:         true,
+		GDAPI:           DefaultGDAPI,
+		Language:        "system",
+		DiscoveryURL:    DefaultDiscoveryURL,
+		ShareNowPlaying: true,
 	}
 }
 

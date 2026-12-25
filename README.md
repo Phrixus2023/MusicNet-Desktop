@@ -34,7 +34,8 @@
 | 缓存共享 | 节点页展示本机 node_id、见面卡、在线节点、缓存数、最近发布时间；可开关「做种」与「P2P 优先取歌」、切换首选音质、手动添加 / 移除 / 刷新节点目录、立即重新发布 |
 | 缓存目录与本地曲库 | 节点页「缓存目录与本地曲库」分为两部分：① **下载缓存目录**（必需）：保存从在线音源下载的托管缓存，可设为任意本机文件夹、移动硬盘或 NAS 挂载路径，切换时自动把已下载缓存复制到新目录，不移动 / 删除原有文件；② **本地曲库文件夹**（可添加多个）：用户自行添加本机硬盘、移动硬盘或 NAS 上的音乐文件夹，程序自动扫描其中的 MP3 / FLAC / M4A / AAC / OGG / OPUS / WAV（读取内嵌标签，缺失时按「歌手 - 歌名」文件名回退），直接登记并共享到 Yao 网络，不复制原文件；每个路径可单独移除（只移出索引、不删原文件），路径暂时不可用（如 NAS 未挂载）时保留原索引；支持重新扫描、恢复默认缓存目录，重启后沿用设置并在启动时后台扫描 |
 | 我的贡献 | 节点页「我的贡献」记录本机共享的音乐（托管缓存或本地曲库文件）被其他节点通过 Yao 网络取用的明细：对方节点、曲目、来源类型、提供流量与获得积分；按「每提供 1 MB 流量计 1 积分（不足 1 MB 按 1 分计）」累计，持久化到 `p2p\contrib.json` |
-| 单曲 P2P 热度 | 节点页「网络热门曲目」与搜索结果徽标展示近 7 天在线节点通过 P2P 取歌的近似热度：本机按曲目累计独立取用节点与有效节点日（同一节点对同一首歌每天只计 1 次，并用 7 天位图跨缓存节点按位去重），统计小文档发布到 DHT 键 `musicnet:heat:<nodeID>`，查询时并发汇总在线节点；热度分 = 独立节点数 × 100 + 有效节点日 × 10，持久化到 `p2p\heat.json` |
+| 单曲 P2P 热度 | 「共享歌单 → 网络热门曲目」与搜索结果徽标展示近 7 天在线节点通过 P2P 取歌的近似热度：本机按曲目累计独立取用节点与有效节点日（同一节点对同一首歌每天只计 1 次，并用 7 天位图跨缓存节点按位去重），统计小文档发布到 DHT 键 `musicnet:heat:<nodeID>`，查询时并发汇总在线节点；热度分 = 独立节点数 × 100 + 有效节点日 × 10，持久化到 `p2p\heat.json` |
+| 网络正在听 | 「共享歌单 → 正在听」汇总其他在线节点当前播放的歌曲：节点播放时把歌名 / 歌手 / 专辑 / 时长 / 封面发布到 DHT 键 `musicnet:now:<nodeID>`（2 分钟过期、25 秒续期，暂停 / 停止 / 关闭共享立即写入撤销墓碑），不发布本地路径或音源信息；支持左键搜索并播放该歌曲，右键「进入该节点的共享歌单」按节点筛选共享列表；节点页可开关「共享正在听」 |
 | 缓存容量上限 | 节点页「下载缓存目录」里可设置缓存容量上限（GB，0 或留空 = 不限，默认不限）：达到上限后不再下载 / 从 P2P 取回新的缓存曲目，并给出中文提示；不自动删除已有缓存，已缓存曲目仍可正常播放和共享；本地曲库文件夹不占用该额度 |
 | 共享歌单 | 侧栏「共享歌单」页汇总所有在线节点公开的「我的列表」，支持按歌单名 / 节点名 / 歌单内歌曲搜索、分页浏览、直接播放与一键导入到我的列表；本机列表的新建、重命名、增删歌曲、删除都会自动重新发布到 Yao 网络 |
 | 电台 | 侧栏「电台」页内置约 100 个国内广播直播（央广 14 路、CRI、上海 / 北京 / 广东 / 江苏 / 浙江 / 山东 / 四川 / 东北 / 新疆等地方台及网络音乐台，共 30 个广播源）；支持关键词与类型 / 广播源筛选，点击电台直接收听，支持暂停 / 继续、底栏「直播」状态、单曲播放页电台信息与自动重连；MP3 / AAC 直连流与 HLS 流（内置 hls.js）均由本地服务代理并自动回退线路 |
@@ -137,7 +138,7 @@ go mod tidy
 
 # 桌面版（Go 本地服务 + 系统浏览器/PWA，Windows GUI 子系统）
 $env:CGO_ENABLED = "0"
-go build -tags "desktop,production" -trimpath -ldflags "-H windowsgui -s -w -X main.version=0.1.49" -o musicnet.exe .
+go build -tags "desktop,production" -trimpath -ldflags "-H windowsgui -s -w -X main.version=0.1.50" -o musicnet.exe .
 
 # headless 版（浏览器访问 / 自动化测试）
 go build -o musicnet-cli.exe .
@@ -151,7 +152,7 @@ go build -trimpath -ldflags "-s -w" -o musicnet-discovery.exe .\cmd\musicnet-dis
 发行安装包使用 NSIS 制作（`installer/musicnet.nsi`），按当前用户安装到 `%LOCALAPPDATA%\Programs\MusicNet`，无需管理员权限，也不需要安装 WebView2 Runtime；安装包只包含 Go 核心 exe 与文档，离线即可完成安装。安装成功后创建开始菜单 / 桌面快捷方式与卸载项；首次启动会以独立应用窗口打开播放器，并可一键安装 PWA 独立窗口。
 
 ```powershell
-# 先按上面的发行参数构建到 release\MusicNet-Desktop-v0.1.49-windows-amd64\musicnet.exe
+# 先按上面的发行参数构建到 release\MusicNet-Desktop-v0.1.50-windows-amd64\musicnet.exe
 makensis installer\musicnet.nsi
 ```
 
@@ -210,11 +211,13 @@ makensis installer\musicnet.nsi
 | POST | `/api/list/{key}/remove` | 移出歌曲 `{key}` → `{list}` |
 | GET | `/api/p2p/status` | 节点状态 + 对端列表 + `contribution`（`total_calls / total_bytes / total_points / recent[] / rule`） |
 | GET | `/api/p2p/heat?refresh=1` | 汇总本机与在线节点的单曲 P2P 取用热度 → `{p2p, generated_at, nodes, peers_online, tracks[]}`（每首含 `title / artist / listeners / serves / score / track_hash`；`refresh=1` 忽略 12 秒缓存） |
+| GET | `/api/network/now-playing?refresh=1` | 汇总其他在线节点当前正在听的歌曲 → `{p2p, generated_at, peers_online, nodes, entries[]}`（每条含 `node_id / title / artist / album / cover / duration / updated_at`；`refresh=1` 忽略 3 秒缓存） |
+| POST | `/api/now-playing` | 本机上报当前播放状态 `{playing, title?, artist?, album?, cover?, duration?}`；实际是否对外发布由设置 `share_now_playing` 控制 |
 | POST | `/api/p2p/peers` | 用见面卡添加节点 `{card}` |
 | DELETE | `/api/p2p/peers/{id}` | 移除节点 |
 | POST | `/api/p2p/peers/{id}/refresh` | 强制刷新某节点的曲库索引 → `{tracks}` |
 | POST | `/api/p2p/publish` | 请求立即重新发布共享内容 |
-| GET | `/api/network/playlists?q=&page=&page_size=&refresh=1` | 汇总所有在线节点公开分享的列表（分页；`q` 可按歌单名 / 节点名 / 歌单内歌曲筛选；`refresh=1` 忽略 20 秒缓存强制拉取） |
+| GET | `/api/network/playlists?q=&node=&page=&page_size=&refresh=1` | 汇总所有在线节点公开分享的列表（分页；`q` 可按歌单名 / 节点名 / 歌单内歌曲筛选，`node` 只显示指定节点分享的歌单；`refresh=1` 忽略 20 秒缓存强制拉取） |
 | GET | `/api/network/playlist?node=&id=&refresh=1` | 某在线节点共享歌单详情与曲目（同时写入本地曲库快照，可直接播放） |
 | POST | `/api/network/playlists/import` | 把某在线节点的共享歌单导入为「我的列表」`{node, id, name?}` |
 | POST | `/api/import/playlist` | 统一导入在线歌单：粘贴网易云 / QQ / 酷狗 / 酷我 / 咪咕 / JOOX / Audius 的分享链接（自动识别音源）或指定平台 + 歌单 ID，导入为「我的列表」`{platform?, input, name?}`；同一歌单重复导入会更新已有列表 |

@@ -352,6 +352,16 @@ type Service struct {
 	heatCacheAt   time.Time
 	heatCache     *HeatSummary
 
+	// 网络正在听：本机当前播放摘要与在线节点汇总（详见 nowplaying.go）。
+	nowMu        sync.Mutex
+	nowShare     bool
+	nowLocal     nowPlayingDoc
+	nowPublishMu sync.Mutex
+	nowPubCh     chan struct{}
+	nowCacheMu   sync.Mutex
+	nowCacheAt   time.Time
+	nowCache     *NowPlayingSummary
+
 	// 最近的节点连接记录（内存环形缓冲，最新在末尾；详见 recordConn / ConnLog）。
 	connMu  sync.Mutex
 	connLog []ConnLogEntry
@@ -458,6 +468,7 @@ func New(cfg Config, id *identity.Identity) (*Service, error) {
 		cardText:         cardText,
 		peers:            map[string]*peerState{},
 		seeding:          true,
+		nowShare:         true,
 		pubCh:            make(chan struct{}, 1),
 		pubListCh:        make(chan struct{}, 1),
 		closed:           make(chan struct{}),
@@ -469,7 +480,9 @@ func New(cfg Config, id *identity.Identity) (*Service, error) {
 	}
 	s.loadContributionLocked()
 	s.initHeat()
+	s.initNowPlaying()
 	s.initUpdate()
+	go s.nowPlayingWorker()
 	// 把本机见面卡放进本地 DHT 存储：对端通过已建立的会话就能取到，不依赖 mDNS 一定能收包。
 	store.Put(dht.StoreKey(cardKey(id.NodeIDHex())), []byte(cardText), cardStoreTTL)
 

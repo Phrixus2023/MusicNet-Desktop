@@ -519,5 +519,24 @@ window.I18N_DICTS.es = {
   "连接日志": "Registro de conexiones",
   "记录本机与其它节点的直连、中继与连接失败情况，自动刷新；完整历史日志保存在数据目录的 musicnet.log。": "Muestra las conexiones directas, retransmitidas y fallidas con otros nodos y se actualiza automáticamente. El historial completo está en musicnet.log dentro del directorio de datos.",
   "在线歌单": "Listas en línea",
-  "近 7 天在线节点 P2P 取用情况汇总的热门曲目": "Temas populares agregados a partir del uso P2P de los nodos en línea durante los últimos 7 días"
+  "近 7 天在线节点 P2P 取用情况汇总的热门曲目": "Temas populares agregados a partir del uso P2P de los nodos en línea durante los últimos 7 días",
+  "正在听": "Escuchando ahora",
+  "大家正在听": "Qué está escuchando la red",
+  "在线节点当前正在播放的歌曲；左键可播放，右键可进入该节点的共享歌单 · {n} 个在线节点": "Canciones que reproducen ahora los nodos en línea; clic izquierdo para reproducir, clic derecho para abrir las listas compartidas de ese nodo · {n} nodos en línea",
+  "仅显示节点 {node} 分享的歌单 · {n} 个在线节点": "Mostrando listas compartidas por el nodo {node} · {n} nodos en línea",
+  "仅看节点": "Filtro de nodo",
+  "显示全部节点": "Mostrar todos los nodos",
+  "这个节点还没有分享公开歌单": "Este nodo aún no ha compartido listas públicas",
+  "左键播放 · 右键进入该节点共享歌单": "Clic izquierdo para reproducir · clic derecho para abrir sus listas compartidas",
+  "播放这首歌": "Reproducir esta canción",
+  "正在汇总在线节点正在听的歌曲…": "Recopilando lo que escuchan los nodos en línea…",
+  "暂时无法读取在线节点正在听的歌曲": "No se pudo cargar lo que escuchan los nodos en línea",
+  "现在还没有其他在线节点在播放音乐。当其他节点播放歌曲时，会出现在这里。": "Ningún otro nodo en línea está reproduciendo música ahora. Las canciones aparecerán aquí cuando empiecen a sonar.",
+  "{n} 个节点正在听": "{n} nodos escuchando",
+  "重新向在线节点汇总正在听的歌曲": "Volver a consultar a los nodos en línea qué están escuchando",
+  "左键播放这首歌；右键可进入该节点分享的共享歌单。节点只上报歌名、歌手、专辑与封面，不包含本地路径或播放来源；可在「节点」页关闭共享。": "Clic izquierdo para reproducir; clic derecho para abrir las listas compartidas del nodo. Los nodos solo publican título, artista, álbum y portada, sin rutas locales ni fuentes de reproducción; puedes desactivar la compartición en la página Nodos.",
+  "共享正在听（让网络看到我在听什么）": "Compartir «Escuchando ahora» (mostrar a la red lo que escucho)",
+  "进入该节点的共享歌单": "Entrar en las listas compartidas de este nodo",
+  "正在查找并播放「{name}」…": "Buscando y reproduciendo «{name}»…",
+  "没有找到「{name}」的可播放音源": "No se encontró una fuente reproducible para «{name}»"
 };

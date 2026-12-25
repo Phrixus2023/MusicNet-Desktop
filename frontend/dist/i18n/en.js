@@ -519,5 +519,24 @@ window.I18N_DICTS.en = {
   "连接日志": "Connection log",
   "记录本机与其它节点的直连、中继与连接失败情况，自动刷新；完整历史日志保存在数据目录的 musicnet.log。": "Shows recent direct, relayed and failed connections to other nodes and refreshes automatically. Full history is saved in musicnet.log in the data directory.",
   "在线歌单": "Online Playlists",
-  "近 7 天在线节点 P2P 取用情况汇总的热门曲目": "Trending tracks aggregated from P2P usage by online nodes over the last 7 days"
+  "近 7 天在线节点 P2P 取用情况汇总的热门曲目": "Trending tracks aggregated from P2P usage by online nodes over the last 7 days",
+  "正在听": "Now Playing",
+  "大家正在听": "What people are listening to",
+  "在线节点当前正在播放的歌曲；左键可播放，右键可进入该节点的共享歌单 · {n} 个在线节点": "Songs online nodes are playing right now; left-click to play, right-click to open that node's shared playlists · {n} online nodes",
+  "仅显示节点 {node} 分享的歌单 · {n} 个在线节点": "Showing playlists shared by node {node} · {n} online nodes",
+  "仅看节点": "Node filter",
+  "显示全部节点": "Show all nodes",
+  "这个节点还没有分享公开歌单": "This node hasn't shared any public playlists yet",
+  "左键播放 · 右键进入该节点共享歌单": "Left-click to play · Right-click to open this node's shared playlists",
+  "播放这首歌": "Play this song",
+  "正在汇总在线节点正在听的歌曲…": "Gathering what online nodes are listening to…",
+  "暂时无法读取在线节点正在听的歌曲": "Unable to load what online nodes are listening to right now",
+  "现在还没有其他在线节点在播放音乐。当其他节点播放歌曲时，会出现在这里。": "No other online nodes are playing music right now. Songs will appear here as soon as they start playing.",
+  "{n} 个节点正在听": "{n} nodes listening",
+  "重新向在线节点汇总正在听的歌曲": "Re-query online nodes for what they are listening to",
+  "左键播放这首歌；右键可进入该节点分享的共享歌单。节点只上报歌名、歌手、专辑与封面，不包含本地路径或播放来源；可在「节点」页关闭共享。": "Left-click to play; right-click to open the node's shared playlists. Nodes only publish title, artist, album and cover—no local paths or playback sources. You can turn sharing off on the Nodes page.",
+  "共享正在听（让网络看到我在听什么）": "Share Now Playing (show the network what I'm listening to)",
+  "进入该节点的共享歌单": "Open this node's shared playlists",
+  "正在查找并播放「{name}」…": "Searching and playing “{name}”…",
+  "没有找到「{name}」的可播放音源": "No playable source found for “{name}”"
 };

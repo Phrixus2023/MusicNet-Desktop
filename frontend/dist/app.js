@@ -69,13 +69,13 @@
     view: 'search', // search | playlist | lists | list | shared | radio | history | p2p
     status: null,
     platforms: [],
-    settings: { quality: 'high', platform: 'netease', p2p_enabled: true, seeding: true, language: SYSTEM_LANG },
+    settings: { quality: 'high', platform: 'netease', p2p_enabled: true, seeding: true, share_now_playing: true, language: SYSTEM_LANG },
     search: { q: '', platform: '', type: 'tracks', loading: false, error: '', tracks: [], playlists: [], searched: false, page: 1, pageSize: 20, hasMore: false },
     playlistView: null, // { key, playlist, tracks, loading, error }
     playlistFrom: null, // 打开歌单/专辑前所在的视图（决定返回按钮回哪里）
     lists: { items: [], loading: false },
     listView: null, // { key, list, tracks, loading, error }
-    shared: { tab: 'playlists', q: '', page: 1, pageSize: 20, loading: false, error: '', items: [], allItems: [], total: 0, hasMore: false, nodes: 0, online: 0, p2p: true, streaming: false, seq: 0, abort: null, syncQueued: false },
+    shared: { tab: 'playlists', node: '', q: '', page: 1, pageSize: 20, loading: false, error: '', items: [], allItems: [], total: 0, hasMore: false, nodes: 0, online: 0, p2p: true, streaming: false, seq: 0, abort: null, syncQueued: false },
     sharedDetail: null, // { node, id, playlist, tracks, loading, error }
     radio: { stations: [], sources: [], categories: [], loaded: false, loading: false, error: '', q: '', cat: '全部', source: '', buffering: false, currentId: null },
     modal: null, // { type, title, key?, trackKey?, name? }
@@ -84,6 +84,7 @@
     history: [],
     p2p: { status: null, peers: [], cardInput: '', error: '', contrib: null, connLog: [] },
     heat: { data: null, map: {}, loading: false },
+    now: { data: null, loading: false, error: '', seq: 0 },
     upd: { status: null, loading: false, polling: false, error: '' },
     about: { info: null, loading: false, error: '', help: null, helpLoading: false, helpError: '' },
     cache: { input: null, libInput: '', limitInput: null, task: null, polling: false },
@@ -102,6 +103,34 @@
 
   // 歌词 / 评论会话内缓存
   const lyricCache = new Map(); // key -> { lines } | { lines: [], error }
+  let nowReportSig = JSON.stringify({ playing: false });
+  let nowReportTimer = null;
+
+  function reportNowPlaying(immediate = false) {
+    const cur = S.current;
+    const track = cur && cur.track;
+    const active = !!(S.playing && track && track.name);
+    const payload = active
+      ? {
+          playing: true,
+          title: String(track.name || ''),
+          artist: String(track.artist || ''),
+          album: String(track.album || ''),
+          cover: String(track.cover || ''),
+          duration: Number(track.duration) || 0,
+        }
+      : { playing: false };
+    const sig = JSON.stringify(payload);
+    if (sig === nowReportSig) return;
+    nowReportSig = sig;
+    if (nowReportTimer) { clearTimeout(nowReportTimer); nowReportTimer = null; }
+    const send = () => {
+      nowReportTimer = null;
+      api('POST', '/api/now-playing', payload).catch(() => { nowReportSig = ''; });
+    };
+    if (immediate) send();
+    else nowReportTimer = setTimeout(send, 250);
+  }
   const commentCache = new Map(); // key -> CommentsResult
 
   // PWA 安装与独立窗口状态
@@ -546,6 +575,9 @@
     if (!s.p2p) {
       return `<div class="empty">${T('P2P 节点未启用，无法查看在线节点共享的歌单')}</div>`;
     }
+    if (s.node && !allCount && !s.loading && !s.error) {
+      return `<div class="empty">${T('这个节点还没有分享公开歌单')}</div>`;
+    }
     if (s.loading && !allCount) {
       return `<div class="empty">${T('正在汇总在线节点的共享歌单…')}</div>`;
     }
@@ -569,21 +601,29 @@
 
   function tplShared() {
     const s = S.shared;
-    const tab = s.tab === 'heat' ? 'heat' : 'playlists';
-    const tabs = [['playlists', '在线歌单'], ['heat', '网络热门曲目']].map(([id, label]) =>
+    const tab = s.tab === 'heat' ? 'heat' : (s.tab === 'now' ? 'now' : 'playlists');
+    const tabs = [['playlists', '在线歌单'], ['now', '正在听'], ['heat', '网络热门曲目']].map(([id, label]) =>
       `<button class="tab ${tab === id ? 'on' : ''}" data-act="shared-tab" data-id="${id}">${T(label)}</button>`
     ).join('');
-    const sub = tab === 'heat'
-      ? T('近 7 天在线节点 P2P 取用情况汇总的热门曲目')
-      : T('汇总在线节点公开的「我的列表」；你自己的列表也会自动共享给其它节点 · {n} 个在线节点', { n: s.online || 0 });
+    let sub;
+    if (tab === 'heat') sub = T('近 7 天在线节点 P2P 取用情况汇总的热门曲目');
+    else if (tab === 'now') sub = T('在线节点当前正在播放的歌曲；左键可播放，右键可进入该节点的共享歌单 · {n} 个在线节点', { n: s.online || 0 });
+    else if (s.node) sub = T('仅显示节点 {node} 分享的歌单 · {n} 个在线节点', { node: s.node, n: s.online || 0 });
+    else sub = T('汇总在线节点公开的「我的列表」；你自己的列表也会自动共享给其它节点 · {n} 个在线节点', { n: s.online || 0 });
+    const nodeChip = tab === 'playlists' && s.node
+      ? `<div class="shared-node-chip">
+          <span>${T('仅看节点')} <code title="${esc(s.node)}">${esc(s.node)}</code></span>
+          <button class="icon-btn" data-act="shared-clear-node" title="${T('显示全部节点')}">${ICON.close}</button>
+        </div>`
+      : '';
     const searchBar = tab === 'playlists'
       ? `<div class="search-bar" style="margin-top:14px">
           <input id="shared-q" placeholder="${T('搜索共享歌单、节点或歌单里的歌曲')}" value="${esc(s.q)}" autocomplete="off" spellcheck="false">
           <button class="btn primary" data-act="shared-search">${T('搜索')}</button>
           <button class="btn" data-act="shared-refresh" title="${T('重新拉取所有在线节点的共享歌单')}">${T('刷新')}</button>
-        </div>`
+        </div>${nodeChip}`
       : '';
-    const body = tab === 'heat' ? heatCardHtml() : sharedBodyHtml();
+    const body = tab === 'heat' ? heatCardHtml() : (tab === 'now' ? nowCardHtml() : sharedBodyHtml());
     return `
       <div class="view-head">
         <h1 class="view-title">${T('共享歌单')}</h1>
@@ -1172,6 +1212,47 @@
     </section>`;
   }
 
+  function nowRowHtml(e) {
+    const title = e.title || T('未知曲目');
+    const artist = e.artist || T('未知歌手');
+    const node = e.node_id || '';
+    const short = node ? node.slice(0, 8) : '—';
+    const tip = T('左键播放 · 右键进入该节点共享歌单');
+    return `<div class="now-row" data-act="now-play" data-title="${esc(title)}" data-artist="${esc(e.artist || '')}" data-node="${esc(node)}" tabindex="0" role="button" title="${esc(tip)}">
+      <div class="now-cover">${coverHtml(e.cover || '', '♪')}</div>
+      <div class="now-main">
+        <div class="now-title">${esc(title)}</div>
+        <div class="now-artist">${esc(artist)}${e.album ? ' · ' + esc(e.album) : ''}</div>
+      </div>
+      <div class="now-node" title="${T('节点 ID：{owner}', { owner: node })}"><span class="dot on"></span><span class="kv-mono">${esc(short)}</span></div>
+      <button class="icon-btn now-play-btn" data-act="now-play" data-title="${esc(title)}" data-artist="${esc(e.artist || '')}" data-node="${esc(node)}" title="${T('播放这首歌')}" aria-label="${T('播放这首歌')}">${ICON.play}</button>
+    </div>`;
+  }
+
+  function nowCardHtml() {
+    const n = S.now.data;
+    const entries = (n && Array.isArray(n.entries)) ? n.entries : [];
+    let body;
+    if (!n && S.now.loading) {
+      body = `<div class="empty">${T('正在汇总在线节点正在听的歌曲…')}</div>`;
+    } else if (!n) {
+      body = `<div class="empty err">${esc(S.now.error || T('暂时无法读取在线节点正在听的歌曲'))}</div>`;
+    } else if (!entries.length) {
+      body = `<div class="empty">${T('现在还没有其他在线节点在播放音乐。当其他节点播放歌曲时，会出现在这里。')}</div>`;
+    } else {
+      body = `<div class="now-list">${entries.map(nowRowHtml).join('')}</div>`;
+    }
+    const sub = n ? T('{n} 个节点正在听', { n: Number(n.nodes) || entries.length }) : '';
+    return `<section class="card now-card">
+      <div class="heat-head">
+        <h3>${T('大家正在听')} <span class="muted">${esc(sub)}</span></h3>
+        <button class="btn sm ghost" data-act="now-refresh" title="${T('重新向在线节点汇总正在听的歌曲')}">${T('刷新')}</button>
+      </div>
+      ${body}
+      <p class="hint">${T('左键播放这首歌；右键可进入该节点分享的共享歌单。节点只上报歌名、歌手、专辑与封面，不包含本地路径或播放来源；可在「节点」页关闭共享。')}</p>
+    </section>`;
+  }
+
   function connLogRouteLabel(e) {
     if (e.route === 'lan') return T('局域网直连');
     if (e.route === 'direct') return T('打洞直连');
@@ -1261,6 +1342,7 @@
             <div class="card-row"><span>${T('本地曲库（已添加的文件夹）')}</span><span>${T('{n} 首 · {size}', { n: Number(cacheInfo.local_tracks) || 0, size: fmtBytes(Number(cacheInfo.local_bytes) || 0) })}</span></div>
             <div class="card-row"><span>${T('最近发布')}</span><span>${publishInfo}</span></div>
             <div class="card-row"><span>${T('做种（把缓存分享给网络）')}</span>${switchHtml('toggle-seeding', !!settings.seeding)}</div>
+            <div class="card-row"><span>${T('共享正在听（让网络看到我在听什么）')}</span>${switchHtml('toggle-share-now', settings.share_now_playing !== false)}</div>
             <div class="card-row"><span>${T('取歌时优先走 P2P')}</span>${switchHtml('toggle-p2p', !!settings.p2p_enabled)}</div>
             <div class="card-row"><span>${T('首选音质')}</span>${qualitySel}</div>
             <div style="margin-top:12px"><button class="btn" data-act="publish-now" ${st.publishing ? 'disabled' : ''}>${st.publishing ? T('正在后台发布…') : T('立即刷新发布')}</button></div>
@@ -1772,6 +1854,7 @@
     updateBarLyric();
     updateEqUi();
     if (S.showLyric && !isRadio) ensureBarLyric();
+    reportNowPlaying();
   }
 
   function originLabel(cur) {
@@ -2120,6 +2203,7 @@
     S.prep = { active: false, phase: 'error', progress: 100, note: note || '', error: err };
     S.playing = false;
     updatePlayerProgress();
+    reportNowPlaying();
     toast(err);
   }
 
@@ -2934,7 +3018,7 @@
   }
 
   function rerenderShared() {
-    if (S.view !== 'shared' || S.shared.tab === 'heat') return;
+    if (S.view !== 'shared' || S.shared.tab === 'heat' || S.shared.tab === 'now') return;
     const scrollEl = mainScrollEl();
     const top = scrollEl ? scrollEl.scrollTop : 0;
     const inp = $('#shared-q');
@@ -2957,7 +3041,7 @@
   function flushSharedBody() {
     const s = S.shared;
     s.syncQueued = false;
-    if (S.view !== 'shared' || s.tab === 'heat') return;
+    if (S.view !== 'shared' || s.tab === 'heat' || s.tab === 'now') return;
     const body = document.querySelector('#view .view-body');
     if (!body) { renderView(); return; }
     body.innerHTML = sharedBodyHtml();
@@ -3056,6 +3140,7 @@
     renderView();
     try {
       const qs = new URLSearchParams({ q });
+      if (s.node) qs.set('node', s.node);
       if (refresh) qs.set('refresh', '1');
       const base = await desktopStreamBase();
       if (s.seq !== seq) return;
@@ -3478,6 +3563,25 @@
 
   // ---------- 曲目右键菜单 ----------
 
+  function placeCtxMenu(el, x, y) {
+    if (!el) return;
+    el.hidden = false;
+    const w = el.offsetWidth, h = el.offsetHeight;
+    const left = Math.max(4, Math.min(x, window.innerWidth - w - 4));
+    const top = Math.max(4, Math.min(y, window.innerHeight - h - 4));
+    el.style.left = left + 'px';
+    el.style.top = top + 'px';
+  }
+
+  function fillCtxMenu(items) {
+    const el = $('#ctx-menu');
+    if (!el) return null;
+    el.innerHTML = items.map((it) => it.sep
+      ? '<div class="ctx-sep"></div>'
+      : `<button class="ctx-item ${it.danger ? 'danger' : ''}" data-mact="${it.mact}">${it.label}</button>`).join('');
+    return el;
+  }
+
   function showTrackMenu(ctx, key, x, y) {
     const el = $('#ctx-menu');
     if (!el) return;
@@ -3491,15 +3595,26 @@
       items.push({ mact: 'menu-remove-delete', label: T('移出列表并删除文件'), danger: true });
     }
     S.menu = { ctx, key };
-    el.innerHTML = items.map((it) => it.sep
-      ? '<div class="ctx-sep"></div>'
-      : `<button class="ctx-item ${it.danger ? 'danger' : ''}" data-mact="${it.mact}">${it.label}</button>`).join('');
-    el.hidden = false;
-    const w = el.offsetWidth, h = el.offsetHeight;
-    const left = Math.max(4, Math.min(x, window.innerWidth - w - 4));
-    const top = Math.max(4, Math.min(y, window.innerHeight - h - 4));
-    el.style.left = left + 'px';
-    el.style.top = top + 'px';
+    fillCtxMenu(items);
+    placeCtxMenu(el, x, y);
+  }
+
+  function showNowMenu(row, x, y) {
+    if (!row) return;
+    const node = row.dataset.node || '';
+    if (!node) return;
+    const title = row.dataset.title || '';
+    const artist = row.dataset.artist || '';
+    const items = [
+      { mact: 'menu-now-node', label: T('进入该节点的共享歌单') },
+    ];
+    if (title) {
+      items.push({ sep: true });
+      items.push({ mact: 'menu-now-play', label: T('播放这首歌') });
+    }
+    S.menu = { ctx: 'now', node, title, artist };
+    fillCtxMenu(items);
+    placeCtxMenu($('#ctx-menu'), x, y);
   }
 
   function closeTrackMenu() {
@@ -3517,6 +3632,10 @@
     const act = el.dataset.mact;
     if (act === 'menu-play') {
       playFromContext(m.ctx, m.key);
+    } else if (act === 'menu-now-node') {
+      openNodeShared(m.node);
+    } else if (act === 'menu-now-play') {
+      playNowPlaying({ title: m.title, artist: m.artist });
     } else if (act === 'menu-add-list') {
       openAddToListModal(m.key);
     } else if (act === 'menu-remove-list') {
@@ -3634,6 +3753,71 @@
         input.focus();
         if (typeof pos === 'number') { try { input.setSelectionRange(pos, pos); } catch (_) { /* ignore */ } }
       }
+    }
+  }
+
+  async function loadNowPlaying(force = false) {
+    const n = S.now;
+    if (n.loading && !force) return;
+    n.loading = true;
+    const seq = (n.seq || 0) + 1;
+    n.seq = seq;
+    try {
+      const r = await api('GET', '/api/network/now-playing' + (force ? '?refresh=1' : ''));
+      if (n.seq !== seq) return;
+      n.data = r;
+      n.error = '';
+    } catch (e) {
+      if (n.seq !== seq) return;
+      n.error = e.message;
+    }
+    n.loading = false;
+    if (S.view !== 'shared' || S.shared.tab !== 'now') return;
+    // 右键菜单或弹窗打开时先不重绘，避免打断操作；下一次轮询再更新。
+    if (S.menu || document.querySelector('#modal-root .modal') || document.querySelector('#view .dd.open')) return;
+    renderViewKeepScroll();
+  }
+
+  function openNodeShared(node) {
+    node = String(node || '').trim();
+    if (!node) return;
+    closeTrackMenu();
+    const s = S.shared;
+    s.tab = 'playlists';
+    s.node = node;
+    s.q = '';
+    s.page = 1;
+    S.view = 'shared';
+    S.sharedDetail = null;
+    loadShared(1, false);
+  }
+
+  async function playNowPlaying(item) {
+    const title = String((item && item.title) || '').trim();
+    const artist = String((item && item.artist) || '').trim();
+    if (!title) return;
+    const q = [title, artist].filter(Boolean).join(' ').trim();
+    toast(T('正在查找并播放「{name}」…', { name: title }));
+    try {
+      const qs = new URLSearchParams({ q, type: 'tracks', page: '1', page_size: '10' });
+      const r = await api('GET', '/api/search?' + qs.toString());
+      const tracks = Array.isArray(r.tracks) ? r.tracks : [];
+      if (!tracks.length) {
+        toast(T('没有找到「{name}」的可播放音源', { name: title }));
+        return;
+      }
+      const norm = (v) => String(v == null ? '' : v).trim().toLowerCase().replace(/\s+/g, ' ');
+      const wantTitle = norm(title);
+      const wantArtist = norm(artist);
+      const sameTitle = tracks.filter((t) => norm(t.name) === wantTitle);
+      const sameArtist = (list) => list.find((t) => {
+        const a = norm(t.artist);
+        return !!wantArtist && !!a && (a.includes(wantArtist) || wantArtist.includes(a));
+      });
+      const best = sameArtist(sameTitle) || sameTitle[0] || sameArtist(tracks) || tracks[0];
+      playTrack(best, [best]);
+    } catch (e) {
+      toast(e.message || T('播放失败'));
     }
   }
 
@@ -3983,18 +4167,31 @@
         loadShared(1, false);
         break;
       case 'shared-tab': {
-        const tab = el.dataset.id === 'heat' ? 'heat' : 'playlists';
+        const tab = el.dataset.id === 'heat' ? 'heat' : (el.dataset.id === 'now' ? 'now' : 'playlists');
         if (S.shared.tab === tab) break;
         S.shared.tab = tab;
         S.view = 'shared';
         if (tab === 'heat') { renderView(); loadHeat(false); }
+        else if (tab === 'now') { renderView(); loadNowPlaying(false); }
+        else if (S.shared.node) loadShared(1, false);
         else if ((S.shared.allItems || []).length || S.shared.loading) renderView();
         else loadShared(1, false);
         scrollMainTop();
         break;
       }
+      case 'shared-clear-node':
+        S.shared.node = '';
+        S.shared.page = 1;
+        loadShared(1, false);
+        break;
       case 'shared-refresh':
         loadShared(S.shared.page || 1, true);
+        break;
+      case 'now-refresh':
+        loadNowPlaying(true);
+        break;
+      case 'now-play':
+        playNowPlaying({ title: el.dataset.title || '', artist: el.dataset.artist || '' });
         break;
       case 'shared-page': {
         const sp = Number(el.dataset.page) || 0;
@@ -4171,6 +4368,7 @@
     if (!el) return;
     if (el.dataset.act === 'toggle-seeding') await saveSettings({ seeding: el.checked });
     else if (el.dataset.act === 'toggle-p2p') await saveSettings({ p2p_enabled: el.checked });
+    else if (el.dataset.act === 'toggle-share-now') await saveSettings({ share_now_playing: el.checked });
   }
 
   // 浏览器模式：通过 SSE 维持界面在线状态，关闭浏览器窗口约 5 秒后本地服务自动退出。
@@ -4385,6 +4583,12 @@
     });
     // 曲目右键菜单
     view.addEventListener('contextmenu', (e) => {
+      const nowRow = e.target.closest('.now-row');
+      if (nowRow) {
+        e.preventDefault();
+        showNowMenu(nowRow, e.clientX, e.clientY);
+        return;
+      }
       const row = e.target.closest('.track-row');
       if (!row) { if (S.menu) closeTrackMenu(); return; }
       e.preventDefault();
@@ -4521,12 +4725,14 @@
       if (S.current && S.current.kind === 'radio') { S.prep.error = ''; }
       updatePlayerProgress();
       refreshPlayingRows();
+      reportNowPlaying();
     });
     audio.addEventListener('pause', () => {
       S.playing = false;
       if (S.current && S.current.kind === 'radio') S.radio.buffering = false;
       updatePlayerProgress();
       refreshPlayingRows();
+      reportNowPlaying();
     });
     audio.addEventListener('ended', () => {
       if (S.current && S.current.kind === 'radio') {
@@ -4592,7 +4798,7 @@
     S.playlistFrom = null;
     renderView();
     if (v === 'lists') { loadLists(); loadFavorites(); }
-    else if (v === 'shared') { loadShared(1, false); if (S.shared.tab === 'heat') loadHeat(false); }
+    else if (v === 'shared') { loadShared(1, false); if (S.shared.tab === 'heat') loadHeat(false); else if (S.shared.tab === 'now') loadNowPlaying(false); }
     else if (v === 'radio') loadRadio();
     else if (v === 'history') loadHistory();
     else if (v === 'p2p') loadP2P();
@@ -4642,6 +4848,7 @@
         } catch (_) { /* ignore */ }
       }
       if (S.view === 'history') { /* 不自动重绘，避免打断浏览 */ }
+      if (S.view === 'shared' && S.shared.tab === 'now') loadNowPlaying(false);
       if (S.view !== 'update') loadUpdate();
     }, 6000);
     const q = $('#q');

@@ -114,6 +114,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/cache/remove", s.handleCacheRemove)
 	s.mux.HandleFunc("GET /api/p2p/status", s.handleP2PStatus)
 	s.mux.HandleFunc("GET /api/p2p/heat", s.handleP2PHeat)
+	s.mux.HandleFunc("GET /api/network/now-playing", s.handleNetworkNowPlaying)
+	s.mux.HandleFunc("POST /api/now-playing", s.handleSetNowPlaying)
 	s.mux.HandleFunc("POST /api/p2p/peers", s.handleAddPeer)
 	s.mux.HandleFunc("DELETE /api/p2p/peers/{id}", s.handleRemovePeer)
 	s.mux.HandleFunc("POST /api/p2p/peers/{id}/refresh", s.handleRefreshPeer)
@@ -243,14 +245,15 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 type settingsPatch struct {
-	Quality      *string  `json:"quality"`
-	Platform     *string  `json:"platform"`
-	P2PEnabled   *bool    `json:"p2p_enabled"`
-	Seeding      *bool    `json:"seeding"`
-	GDAPI        *string  `json:"gd_api"`
-	CacheLimitGB *float64 `json:"cache_limit_gb"`
-	Language     *string  `json:"language"`
-	DiscoveryURL *string  `json:"discovery_url"`
+	Quality         *string  `json:"quality"`
+	Platform        *string  `json:"platform"`
+	P2PEnabled      *bool    `json:"p2p_enabled"`
+	Seeding         *bool    `json:"seeding"`
+	GDAPI           *string  `json:"gd_api"`
+	CacheLimitGB    *float64 `json:"cache_limit_gb"`
+	Language        *string  `json:"language"`
+	DiscoveryURL    *string  `json:"discovery_url"`
+	ShareNowPlaying *bool    `json:"share_now_playing"`
 }
 
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
@@ -286,6 +289,9 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		if p.DiscoveryURL != nil {
 			st.DiscoveryURL = strings.TrimSpace(*p.DiscoveryURL)
 		}
+		if p.ShareNowPlaying != nil {
+			st.ShareNowPlaying = *p.ShareNowPlaying
+		}
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "保存设置失败: "+err.Error())
@@ -300,6 +306,9 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if p.DiscoveryURL != nil {
 			s.d.P2P.SetDiscoveryURL(cur.DiscoveryURL)
+		}
+		if p.ShareNowPlaying != nil {
+			s.d.P2P.SetShareNowPlaying(cur.ShareNowPlaying)
 		}
 	}
 	writeJSON(w, http.StatusOK, cur)
@@ -1281,6 +1290,34 @@ func (s *Server) handleP2PHeat(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleNetworkNowPlaying 汇总在线节点当前正在听的歌曲。
+func (s *Server) handleNetworkNowPlaying(w http.ResponseWriter, r *http.Request) {
+	if s.d.P2P == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"p2p": false, "generated_at": time.Now().UnixMilli(), "peers_online": 0, "nodes": 0, "entries": []p2p.NowPlayingEntry{},
+		})
+		return
+	}
+	sum := s.d.P2P.NowPlayingSummary(r.URL.Query().Get("refresh") == "1")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"p2p": true, "generated_at": sum.GeneratedAt, "peers_online": sum.PeersOnline,
+		"nodes": sum.Nodes, "entries": sum.Entries,
+	})
+}
+
+// handleSetNowPlaying 接收前端上报的本机播放状态；是否真正对外发布由设置开关决定。
+func (s *Server) handleSetNowPlaying(w http.ResponseWriter, r *http.Request) {
+	var in p2p.NowPlayingInput
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求格式错误: "+err.Error())
+		return
+	}
+	if s.d.P2P != nil {
+		s.d.P2P.SetNowPlaying(in)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (s *Server) handleAddPeer(w http.ResponseWriter, r *http.Request) {
 	if s.d.P2P == nil {
 		writeErr(w, http.StatusServiceUnavailable, "P2P 节点未启用")
@@ -1370,6 +1407,7 @@ func (s *Server) handleNetworkPlaylists(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	node := strings.TrimSpace(r.URL.Query().Get("node"))
 	page := 1
 	if n, err := strconv.Atoi(r.URL.Query().Get("page")); err == nil && n > 0 {
 		page = n
@@ -1382,6 +1420,9 @@ func (s *Server) handleNetworkPlaylists(w http.ResponseWriter, r *http.Request) 
 	all, nodes, errs := s.d.P2P.OnlinePlaylists(force)
 	filtered := make([]p2p.RemotePlaylist, 0, len(all))
 	for _, rp := range all {
+		if node != "" && rp.OwnerID != node {
+			continue
+		}
 		if q == "" || sharedPlaylistMatches(rp, q) {
 			filtered = append(filtered, rp)
 		}
@@ -1453,6 +1494,7 @@ func (s *Server) handleNetworkPlaylistsStream(w http.ResponseWriter, r *http.Req
 		}
 	}
 	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	node := strings.TrimSpace(r.URL.Query().Get("node"))
 	force := r.URL.Query().Get("refresh") == "1"
 	if !emit(sharedPlaylistStreamEvent{Type: "start", P2P: true, PeersOnline: online}) {
 		return
@@ -1461,6 +1503,9 @@ func (s *Server) handleNetworkPlaylistsStream(w http.ResponseWriter, r *http.Req
 	defer cancel()
 	okNodes, errs := s.d.P2P.StreamOnlinePlaylists(ctx, force, func(res p2p.PlaylistNodeResult) {
 		if res.Err != "" {
+			return
+		}
+		if node != "" && res.OwnerID != node {
 			return
 		}
 		list := res.RemotePlaylists()

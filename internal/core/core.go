@@ -71,7 +71,7 @@ type App struct {
 // Start 初始化数据目录、曲库、缓存、Yao 节点与 HTTP 服务。
 func Start(o Options) (*App, error) {
 	if o.Version == "" {
-		o.Version = "0.1.49"
+		o.Version = "0.1.50"
 	}
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
@@ -170,6 +170,7 @@ func Start(o Options) (*App, error) {
 			p2pSvc = nil
 		} else {
 			p2pSvc.SetSeeding(st.Seeding)
+			p2pSvc.SetShareNowPlaying(st.ShareNowPlaying)
 			p2pSvc.PublishAsync()
 		}
 	}
