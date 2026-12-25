@@ -23,6 +23,7 @@
     eq: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 4v16M12 4v16M18 4v16"/><circle cx="6" cy="9" r="2.2" fill="currentColor" stroke="none"/><circle cx="12" cy="15" r="2.2" fill="currentColor" stroke="none"/><circle cx="18" cy="8" r="2.2" fill="currentColor" stroke="none"/></svg>',
     chevronDown: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>',
     globe: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.8 3.1 2.8 14.9 0 18M12 3c-2.8 3.1-2.8 14.9 0 18"/></svg>',
+    palette: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 100 18h1.1a2.2 2.2 0 001.7-3.6c-.7-.9 0-2.3 1.1-2.3H18a3 3 0 003-3c0-5-4-9-9-9z"/><circle cx="7.5" cy="11.2" r="1.1" fill="currentColor" stroke="none"/><circle cx="10.2" cy="7.3" r="1.1" fill="currentColor" stroke="none"/><circle cx="14.4" cy="7.1" r="1.1" fill="currentColor" stroke="none"/></svg>',
     check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg>',
     winMin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg>',
     winMax: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg>',
@@ -62,10 +63,16 @@
   ];
 
   const SYSTEM_LANG = 'system';
+  const UI_STYLES = [
+    { id: 'default', label: '经典深色' },
+    { id: 'smooth', label: 'Smooth 玻璃' },
+  ];
+  const UI_STYLE_KEY = 'musicnet.uiStyle';
 
   const S = {
     lang: resolveSystemLang(),
     langPref: SYSTEM_LANG,
+    uiStyle: 'default',
     view: 'search', // search | playlist | lists | list | shared | radio | history | p2p
     status: null,
     platforms: [],
@@ -184,6 +191,7 @@
 
   function closeAllDropdowns(except) {
     document.querySelectorAll('.dd.open').forEach((dd) => { if (!except || dd !== except) closeDropdown(dd); });
+    closeStyleMenu();
   }
 
   function toggleDropdown(dd) {
@@ -194,6 +202,7 @@
     closeAllDropdowns(dd);
     if (!willOpen) { closeDropdown(dd); return; }
     closeLangMenu();
+    closeStyleMenu();
     dd.classList.add('open');
     if (btn) { btn.classList.add('open'); btn.setAttribute('aria-expanded', 'true'); }
     if (menu) {
@@ -1707,6 +1716,77 @@
     if (!row || !btn || !menu) return;
     const willOpen = menu.hidden;
     if (!willOpen) { closeLangMenu(); return; }
+    closeStyleMenu();
+    menu.hidden = false;
+    row.classList.add('open');
+    btn.classList.add('open');
+    btn.setAttribute('aria-expanded', 'true');
+  }
+
+  function normalizeUiStyle(id) {
+    return id === 'smooth' ? 'smooth' : 'default';
+  }
+
+  function readUiStyle() {
+    try { return normalizeUiStyle(localStorage.getItem(UI_STYLE_KEY)); } catch (_) { return 'default'; }
+  }
+
+  function applyUiStyle(id, persist = true) {
+    const styleId = normalizeUiStyle(id);
+    S.uiStyle = styleId;
+    if (styleId === 'smooth') document.body.dataset.skin = 'smooth';
+    else delete document.body.dataset.skin;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', styleId === 'smooth' ? '#080b18' : '#0e1016');
+    if (persist) {
+      try { localStorage.setItem(UI_STYLE_KEY, styleId); } catch (_) { /* ignore */ }
+    }
+    updateStylePicker();
+  }
+
+  function updateStylePicker() {
+    const cur = UI_STYLES.find((s) => s.id === S.uiStyle) || UI_STYLES[0];
+    const btn = $('#style-btn');
+    const curEl = $('#style-cur');
+    const menu = $('#style-menu');
+    if (curEl) curEl.textContent = T(cur.label);
+    if (btn) {
+      const tip = T('界面风格');
+      btn.title = tip;
+      btn.setAttribute('aria-label', tip);
+      btn.dataset.styleId = cur.id;
+    }
+    if (!menu) return;
+    menu.setAttribute('aria-label', T('界面风格'));
+    menu.innerHTML = UI_STYLES.map((s) => {
+      const on = s.id === S.uiStyle;
+      const label = T(s.label);
+      const swatch = s.id === 'smooth' ? '<span class="style-swatch smooth"></span>' : '<span class="style-swatch"></span>';
+      return `<button type="button" class="lang-opt style-opt ${on ? 'on' : ''}" role="option" aria-selected="${on}" data-style-id="${esc(s.id)}" title="${esc(label)}">
+        ${swatch}<span class="lang-opt-name">${esc(label)}</span>${on ? `<span class="lang-check">${ICON.check}</span>` : ''}
+      </button>`;
+    }).join('');
+  }
+
+  function closeStyleMenu() {
+    const row = $('#style-row');
+    const btn = $('#style-btn');
+    const menu = $('#style-menu');
+    if (!row || !btn || !menu) return;
+    menu.hidden = true;
+    row.classList.remove('open');
+    btn.classList.remove('open');
+    btn.setAttribute('aria-expanded', 'false');
+  }
+
+  function toggleStyleMenu() {
+    const row = $('#style-row');
+    const btn = $('#style-btn');
+    const menu = $('#style-menu');
+    if (!row || !btn || !menu) return;
+    const willOpen = menu.hidden;
+    if (!willOpen) { closeStyleMenu(); return; }
+    closeLangMenu();
     menu.hidden = false;
     row.classList.add('open');
     btn.classList.add('open');
@@ -1723,6 +1803,14 @@
       el.innerHTML = `<button type="button" id="side-install-btn" class="side-install-btn" hidden>
           <span class="si-ico">${ICON.install}</span><span id="side-install-label"></span>
         </button>
+        <div class="lang-row style-row" id="style-row">
+          <button type="button" class="lang-btn style-btn" id="style-btn" aria-haspopup="listbox" aria-expanded="false">
+            <span class="lang-ico">${ICON.palette}</span>
+            <span class="lang-cur" id="style-cur"></span>
+            <span class="lang-chev">${ICON.chevronDown}</span>
+          </button>
+          <div class="lang-menu style-menu" id="style-menu" role="listbox" hidden></div>
+        </div>
         <div class="lang-row" id="lang-row">
           <button type="button" class="lang-btn" id="lang-btn" aria-haspopup="listbox" aria-expanded="false">
             <span class="lang-ico">${ICON.globe}</span>
@@ -1735,6 +1823,7 @@
       stats = el.querySelector('#side-stats');
     }
     updateLangPicker();
+    updateStylePicker();
     const installBtn = el.querySelector('#side-install-btn');
     if (installBtn) {
       // 安装入口收进「关于」页和安装包完成页，侧栏不再常驻按钮。
@@ -1869,6 +1958,7 @@
   }
 
   function updatePlayerProgress() {
+    document.body.classList.toggle('is-playing', !!S.playing);
     const curStream = S.current;
     const streamingNow = !!(curStream && curStream.stream && S.prep.active && !curStream.hash);
     $('#p-play').innerHTML = (S.prep.active && !streamingNow) ? ICON.spinner : (S.playing ? ICON.pause : ICON.play);
@@ -4766,6 +4856,24 @@
     setupWindowChrome();
     setupPwaMode();
     setupBrowserSession();
+    // Smooth 风格：从点击位置扩散的光晕反馈（借鉴 Smooth 的触控/指针反馈）
+    document.addEventListener('pointerdown', (e) => {
+      if (!document.body || document.body.dataset.skin !== 'smooth') return;
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      const target = e.target && e.target.closest ? e.target.closest('button, .pl-card, .radio-card, .now-row') : null;
+      if (!target || target.disabled) return;
+      const r = target.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      const ripple = document.createElement('span');
+      ripple.className = 'sm-ripple';
+      ripple.style.left = (e.clientX - r.left) + 'px';
+      ripple.style.top = (e.clientY - r.top) + 'px';
+      const size = Math.max(r.width, r.height) * 2.2;
+      ripple.style.width = size + 'px';
+      ripple.style.height = size + 'px';
+      target.appendChild(ripple);
+      setTimeout(() => ripple.remove(), 620);
+    }, true);
     document.querySelectorAll('#nav button').forEach((b) => {
       b.addEventListener('click', () => setView(b.dataset.view));
     });
@@ -4777,6 +4885,15 @@
       sideFoot.addEventListener('click', (e) => {
         const inst = e.target.closest('#side-install-btn');
         if (inst) { e.stopPropagation(); triggerPwaInstall(); return; }
+        const styleBtn = e.target.closest('#style-btn');
+        if (styleBtn) { e.stopPropagation(); toggleStyleMenu(); return; }
+        const styleOpt = e.target.closest('.style-opt');
+        if (styleOpt) {
+          e.stopPropagation();
+          closeStyleMenu();
+          applyUiStyle(styleOpt.dataset.styleId);
+          return;
+        }
         const btn = e.target.closest('#lang-btn');
         if (btn) { e.stopPropagation(); toggleLangMenu(); return; }
         const opt = e.target.closest('.lang-opt');
@@ -4789,6 +4906,7 @@
     }
     document.addEventListener('click', (e) => {
       if (!e.target.closest || !e.target.closest('#lang-row')) closeLangMenu();
+      if (!e.target.closest || !e.target.closest('#style-row')) closeStyleMenu();
       if (!e.target.closest || !e.target.closest('.eq-wrap')) closeEqMenu();
       const t = e.target;
       if (!t || !t.closest) { closeAllDropdowns(); return; }
@@ -4801,7 +4919,7 @@
       closeAllDropdowns(dd);
     });
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') { closeLangMenu(); closeEqMenu(); closeAllDropdowns(); }
+      if (e.key === 'Escape') { closeLangMenu(); closeStyleMenu(); closeEqMenu(); closeAllDropdowns(); }
     });
     view.addEventListener('input', (e) => {
       if (e.target.id === 'peer-card') S.p2p.cardInput = e.target.value;
@@ -5046,6 +5164,7 @@
 
   function setView(v) {
     closeLangMenu();
+    closeStyleMenu();
     S.view = v;
     S.playlistView = null;
     S.listView = null;
@@ -5066,6 +5185,8 @@
   // ---------- 启动 ----------
 
   async function init() {
+    S.uiStyle = readUiStyle();
+    applyUiStyle(S.uiStyle, false);
     bindEvents();
     window.addEventListener('languagechange', onSystemLanguageChange);
     await refreshStatus();

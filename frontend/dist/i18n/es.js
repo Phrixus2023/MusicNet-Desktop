@@ -545,5 +545,8 @@ window.I18N_DICTS.es = {
   "当前歌单里的歌曲都无法播放，已停止": "No se puede reproducir ninguna canción de esta lista. Reproducción detenida.",
   "已移出歌单": "Quitado de la lista",
   "已移出歌单并删除本地文件（{size}）": "Quitado de la lista y eliminado el archivo local ({size})",
-  "已移出歌单（这首歌没有本地缓存文件）": "Quitado de la lista (esta canción no tiene archivo en caché local)"
+  "已移出歌单（这首歌没有本地缓存文件）": "Quitado de la lista (esta canción no tiene archivo en caché local)",
+  "界面风格": "Estilo de interfaz",
+  "经典深色": "Oscuro clásico",
+  "Smooth 玻璃": "Cristal Smooth"
 };

@@ -545,5 +545,8 @@ window.I18N_DICTS.en = {
   "当前歌单里的歌曲都无法播放，已停止": "None of the tracks in this playlist can be played. Stopped.",
   "已移出歌单": "Removed from playlist",
   "已移出歌单并删除本地文件（{size}）": "Removed from playlist and deleted local file ({size})",
-  "已移出歌单（这首歌没有本地缓存文件）": "Removed from playlist (this track has no local cached file)"
+  "已移出歌单（这首歌没有本地缓存文件）": "Removed from playlist (this track has no local cached file)",
+  "界面风格": "Interface style",
+  "经典深色": "Classic Dark",
+  "Smooth 玻璃": "Smooth Glass"
 };
