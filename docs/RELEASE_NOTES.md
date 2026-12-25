@@ -1,3 +1,12 @@
+# MusicNet Desktop v0.1.60
+
+发布日期：2026-12-26  
+平台：Windows x64（`windows/amd64`），同时提供 Linux amd64 无界面种子节点
+
+## v0.1.60 修复 Smooth 玻璃歌曲信息胶囊圆角覆盖问题
+
+- 修复上一版 `.player .now` 中 `border-radius: 999px` 写在 22px 之后导致 22px 被覆盖、歌曲信息胶囊仍然比外框更圆的问题；现在外框统一 24px，歌曲信息胶囊实际生效 22px。
+
 # MusicNet Desktop v0.1.59
 
 发布日期：2026-12-26  
