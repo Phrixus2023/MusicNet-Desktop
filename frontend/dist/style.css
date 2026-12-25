@@ -1299,3 +1299,12 @@ body[data-skin="smooth"] .np-tab.on { background: linear-gradient(135deg, rgba(2
   body[data-skin="smooth"] .play-btn:hover { transform: none; }
   .sm-ripple { display: none; }
 }
+
+/* 最大化/还原动画期间暂停背景漂移与大面积毛玻璃模糊，保证窗口动画顺滑；动画结束后立即恢复完整玻璃效果 */
+body[data-skin="smooth"].win-animating::before { animation-play-state: paused; }
+body[data-skin="smooth"].win-animating .side,
+body[data-skin="smooth"].win-animating .main,
+body[data-skin="smooth"].win-animating .player {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}

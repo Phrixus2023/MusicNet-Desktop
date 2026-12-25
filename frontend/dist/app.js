@@ -4861,16 +4861,48 @@
     };
     let maxTimer = 0;
     const scheduleSyncMax = () => { clearTimeout(maxTimer); maxTimer = setTimeout(syncMaxIcon, 80); };
+    let winAnimTimer = 0;
+    const toggleMaximise = () => {
+      const smooth = document.body.dataset.skin === 'smooth';
+      if (smooth) {
+        document.body.classList.add('win-animating');
+        // 先强制应用无模糊样式，再触发窗口动画，避免动画开头几帧仍在校验毛玻璃
+        void document.body.offsetWidth;
+        clearTimeout(winAnimTimer);
+        winAnimTimer = setTimeout(() => {
+          document.body.classList.remove('win-animating');
+          if (document.body.dataset.skin === 'smooth') applyWindowCornerForce();
+        }, 340);
+      }
+      const bridge = window.go && window.go.main && window.go.main.DesktopBridge;
+      if (bridge && typeof bridge.ToggleMaximise === 'function') {
+        try {
+          const p = bridge.ToggleMaximise();
+          if (p && typeof p.catch === 'function') p.catch(() => { rt.WindowToggleMaximise(); });
+        } catch (_) { rt.WindowToggleMaximise(); }
+      } else {
+        rt.WindowToggleMaximise();
+      }
+      scheduleSyncMax();
+    };
+    const applyWindowCornerForce = () => {
+      const bridge = window.go && window.go.main && window.go.main.DesktopBridge;
+      if (bridge && typeof bridge.SetWindowCornerRadius === 'function') {
+        try {
+          const p = bridge.SetWindowCornerRadius(document.body.dataset.skin === 'smooth' ? 24 : 0);
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch (_) { /* ignore */ }
+      }
+    };
     btnMin.addEventListener('click', () => rt.WindowMinimise());
-    btnMax.addEventListener('click', () => { rt.WindowToggleMaximise(); scheduleSyncMax(); });
+    btnMax.addEventListener('click', toggleMaximise);
     btnClose.addEventListener('click', () => rt.Quit());
     window.addEventListener('resize', scheduleSyncMax);
     // 双击可拖动区域（顶部拖动条 / 侧栏空白 / 页面标题区）切换最大化/还原
     document.addEventListener('dblclick', (e) => {
       if (e.target.closest('button, a, input, select, textarea, [role="button"]')) return;
       if (!e.target.closest('.side, #win-drag, .view-head')) return;
-      rt.WindowToggleMaximise();
-      scheduleSyncMax();
+      toggleMaximise();
     });
     syncMaxIcon();
   }

@@ -16,6 +16,7 @@ var (
 	procSetWindowRgn          = syscall.NewLazyDLL("user32.dll").NewProc("SetWindowRgn")
 	procWinIsZoomed           = syscall.NewLazyDLL("user32.dll").NewProc("IsZoomed")
 	procWinIsIconic           = syscall.NewLazyDLL("user32.dll").NewProc("IsIconic")
+	procWinShowWindow         = syscall.NewLazyDLL("user32.dll").NewProc("ShowWindow")
 	procCreateRoundRectRgn    = syscall.NewLazyDLL("gdi32.dll").NewProc("CreateRoundRectRgn")
 	procDeleteObject          = syscall.NewLazyDLL("gdi32.dll").NewProc("DeleteObject")
 	procWinGetWindowThreadPID = syscall.NewLazyDLL("user32.dll").NewProc("GetWindowThreadProcessId")
@@ -25,13 +26,14 @@ var (
 // Windows 11 的 DWM 圆角固定较小，无法直接指定 24px，因此用窗口区域实现，
 // 并定时跟随窗口缩放 / 最大化状态重新计算；切回经典风格时恢复矩形窗口。
 type windowCornerState struct {
-	mu       sync.Mutex
-	radius   int
-	started  bool
-	hwnd     uintptr
-	lastW    int32
-	lastH    int32
-	lastWant int
+	mu             sync.Mutex
+	radius         int
+	started        bool
+	animatingUntil time.Time
+	hwnd           uintptr
+	lastW          int32
+	lastH          int32
+	lastWant       int
 }
 
 var winCorner windowCornerState
@@ -82,7 +84,11 @@ func applyWindowCornerOnce(force bool) {
 	radius := currentCornerRadius()
 	winCorner.mu.Lock()
 	hwnd := winCorner.hwnd
+	until := winCorner.animatingUntil
 	winCorner.mu.Unlock()
+	if time.Now().Before(until) {
+		return
+	}
 
 	if hwnd == 0 {
 		hwnd = findOwnMainWindow()
@@ -158,3 +164,28 @@ type winRect struct {
 }
 
 var procWinGetWindowRect = syscall.NewLazyDLL("user32.dll").NewProc("GetWindowRect")
+
+func toggleMaximiseWindow() {
+	hwnd := findOwnMainWindow()
+	if hwnd == 0 {
+		return
+	}
+	zoomed, _, _ := procWinIsZoomed.Call(hwnd)
+	winCorner.mu.Lock()
+	winCorner.hwnd = hwnd
+	winCorner.animatingUntil = time.Now().Add(340 * time.Millisecond)
+	winCorner.lastWant = -1
+	winCorner.mu.Unlock()
+	if currentCornerRadius() > 0 {
+		procSetWindowRgn.Call(hwnd, 0, 1)
+	}
+	cmd := uintptr(3) // SW_MAXIMIZE
+	if zoomed != 0 {
+		cmd = 9 // SW_RESTORE
+	}
+	procWinShowWindow.Call(hwnd, cmd)
+	go func() {
+		time.Sleep(360 * time.Millisecond)
+		applyWindowCornerOnce(true)
+	}()
+}
