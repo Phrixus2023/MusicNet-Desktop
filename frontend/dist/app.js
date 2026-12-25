@@ -1731,11 +1731,34 @@
     try { return normalizeUiStyle(localStorage.getItem(UI_STYLE_KEY)); } catch (_) { return 'default'; }
   }
 
+  let windowCornerRetryTimer = null;
+  let windowCornerRetryCount = 0;
+
+  function syncWindowCorner(styleId) {
+    const bridge = window.go && window.go.main && window.go.main.DesktopBridge;
+    if (!bridge || typeof bridge.SetWindowCornerRadius !== 'function') {
+      if (!windowCornerRetryTimer && windowCornerRetryCount < 24) {
+        windowCornerRetryCount++;
+        windowCornerRetryTimer = setTimeout(() => {
+          windowCornerRetryTimer = null;
+          syncWindowCorner(S.uiStyle);
+        }, 250);
+      }
+      return;
+    }
+    windowCornerRetryCount = 0;
+    try {
+      const ret = bridge.SetWindowCornerRadius(styleId === 'smooth' ? 24 : 0);
+      if (ret && typeof ret.catch === 'function') ret.catch(() => {});
+    } catch (_) { /* ignore */ }
+  }
+
   function applyUiStyle(id, persist = true) {
     const styleId = normalizeUiStyle(id);
     S.uiStyle = styleId;
     if (styleId === 'smooth') document.body.dataset.skin = 'smooth';
     else delete document.body.dataset.skin;
+    syncWindowCorner(styleId);
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', styleId === 'smooth' ? '#080b18' : '#0e1016');
     if (persist) {

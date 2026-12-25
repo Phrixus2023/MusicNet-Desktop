@@ -53,6 +53,11 @@ func (b *DesktopBridge) LocalStreamBase() string {
 	return b.localBase
 }
 
+// SetWindowCornerRadius 让原生窗口外沿跟随界面风格裁成圆角（Smooth 玻璃为 24，经典深色为 0）。
+func (b *DesktopBridge) SetWindowCornerRadius(radius int) {
+	setWindowCornerRadius(radius)
+}
+
 // ChooseFolder 弹出系统文件夹选择框，返回用户选择的目录（取消时返回空字符串）。
 func (b *DesktopBridge) ChooseFolder(title, current string) (string, error) {
 	ctx := b.context()
