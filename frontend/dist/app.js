@@ -470,7 +470,7 @@
       ? `<span class="eq ${S.playing ? '' : 'paused'}"><i></i><i></i><i></i></span>`
       : String(i + 1).padStart(2, '0'));
     const actionBtn = ctx === 'list'
-      ? `<button class="icon-btn t-fav" data-act="list-remove" data-key="${esc(t.key)}" title="${T('移出列表')}">${ICON.close}</button>`
+      ? ''
       : `<button class="icon-btn t-fav" data-act="add-to-list" data-key="${esc(t.key)}" title="${T('添加到列表')}">${ICON.plus}</button>`;
     const albumCell = t.album
       ? `<button class="t-album t-album-link" data-act="open-album" data-name="${esc(t.album)}" data-artist="${esc(t.artist || '')}" title="${T('查看专辑「{album}」', { album: esc(t.album) })}">${esc(t.album)}</button>`
@@ -2125,7 +2125,7 @@
     audio.pause();
     audio.removeAttribute('src');
     audio.load();
-    renderView();
+    renderViewKeepScroll();
     updatePlayer();
     const token = ++pollToken;
     try {
@@ -2160,7 +2160,7 @@
           streamStarted = true;
           S.current = { track, hash: '', ext: '', origin: '', peer: '', peerName: '', stream: true, streamGen: seenGen };
           audio.src = `/api/stream/${jobId}?gen=${seenGen}`;
-          renderView();
+          renderViewKeepScroll();
           updatePlayer();
           if (firstStream || wasPlaying) audio.play().catch(() => {});
         }
@@ -2176,7 +2176,7 @@
       S.prep = { active: false, phase: 'done', progress: 100, note: job.note || '', error: '' };
       S.current = { track, hash: job.hash, ext: job.ext, origin: job.origin, peer: job.peer || '', peerName: job.peer_name || '', stream: streamStarted, streamGen: seenGen };
       track.cached = true;
-      renderView();
+      renderViewKeepScroll();
       updatePlayer();
       if (!streamStarted) {
         audio.src = '/api/audio/' + job.hash;
@@ -4263,9 +4263,6 @@
         break;
       case 'add-to-list':
         openAddToListModal(el.dataset.key);
-        break;
-      case 'list-remove':
-        removeListItem(el.dataset.key);
         break;
       case 'play-favsongs':
         if (S.favorites.tracks.length) playTrack(S.favorites.tracks[0], S.favorites.tracks);
