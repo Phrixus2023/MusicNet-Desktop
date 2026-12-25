@@ -86,7 +86,7 @@
     history: [],
     p2p: { status: null, peers: [], cardInput: '', error: '', contrib: null, connLog: [] },
     heat: { data: null, map: {}, loading: false },
-    now: { data: null, loading: false, error: '', seq: 0 },
+    now: { data: null, loading: false, error: '', seq: 0, at: 0, peerSig: '' },
     upd: { status: null, loading: false, polling: false, error: '' },
     about: { info: null, loading: false, error: '', help: null, helpLoading: false, helpError: '' },
     cache: { input: null, libInput: '', limitInput: null, task: null, polling: false },
@@ -3949,6 +3949,7 @@
     }
     renderSideFoot();
     maybePrefetchShared();
+    maybePrefetchNowPlaying();
   }
 
   async function loadHeat(force = false) {
@@ -3996,6 +3997,8 @@
       if (n.seq !== seq) return;
       n.data = r;
       n.error = '';
+      n.at = Date.now();
+      n.peerSig = sharedPeerSig();
     } catch (e) {
       if (n.seq !== seq) return;
       n.error = e.message;
@@ -4005,6 +4008,26 @@
     // 右键菜单或弹窗打开时先不重绘，避免打断操作；下一次轮询再更新。
     if (S.menu || document.querySelector('#modal-root .modal') || document.querySelector('#view .dd.open')) return;
     renderViewKeepScroll();
+  }
+
+  // 后台预热「正在听」：有在线节点时提前汇总并缓存，打开「正在听」页签直接显示，再由页签内轮询更新。
+  function maybePrefetchNowPlaying() {
+    const n = S.now;
+    if (!sharedPeers().length) {
+      // 没有在线节点时不再保留旧缓存，避免之后打开页签先闪出已经下线的节点
+      if (!(S.view === 'shared' && S.shared.tab === 'now') && !n.loading) {
+        n.data = null;
+        n.at = 0;
+        n.peerSig = '';
+      }
+      return;
+    }
+    if (S.view === 'shared' && S.shared.tab === 'now') return; // 页签内已有更高频的轮询
+    if (n.loading) return;
+    const sig = sharedPeerSig();
+    const peerChanged = n.peerSig && n.peerSig !== sig;
+    if (n.at && !peerChanged && Date.now() - n.at < 15000) return;
+    loadNowPlaying(false);
   }
 
   function openNodeShared(node) {
@@ -5080,6 +5103,7 @@
         } catch (_) { /* ignore */ }
       }
       maybePrefetchShared();
+      maybePrefetchNowPlaying();
       if (S.view === 'history') { /* 不自动重绘，避免打断浏览 */ }
       if (S.view === 'shared' && S.shared.tab === 'now') loadNowPlaying(false);
       if (S.view !== 'update') loadUpdate();
