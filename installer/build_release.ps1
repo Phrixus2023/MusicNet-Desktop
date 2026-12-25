@@ -1,7 +1,7 @@
 # 构建 MusicNet Desktop 本地发行包（exe + 便携 zip + NSIS 安装包）。
 # 用法：pwsh -File installer\build_release.ps1
 param(
-    [string]$Version = '0.1.58',
+    [string]$Version = '0.1.59',
     [switch]$SkipTests
 )
 
