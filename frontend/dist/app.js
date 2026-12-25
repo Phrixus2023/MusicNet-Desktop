@@ -75,7 +75,9 @@
     playlistFrom: null, // 打开歌单/专辑前所在的视图（决定返回按钮回哪里）
     lists: { items: [], loading: false },
     listView: null, // { key, list, tracks, loading, error }
-    shared: { tab: 'playlists', node: '', q: '', page: 1, pageSize: 20, loading: false, error: '', items: [], allItems: [], total: 0, hasMore: false, nodes: 0, online: 0, p2p: true, streaming: false, seq: 0, abort: null, syncQueued: false },
+    shared: { tab: 'playlists', node: '', q: '', page: 1, pageSize: 20, loading: false, error: '', items: [], allItems: [], total: 0, hasMore: false, nodes: 0, online: 0, p2p: true, streaming: false, seq: 0, abort: null, syncQueued: false, seeded: false, seedItems: [], freshItems: [], freshOwners: [] },
+    // 后台提前汇总的在线节点共享歌单，进入「共享歌单」页时可直接渲染，再在后台刷新
+    sharedCache: { at: 0, allItems: [], online: 0, nodes: 0, p2p: true, peerSig: '', loading: false, seq: 0, abort: null },
     sharedDetail: null, // { node, id, playlist, tracks, loading, error }
     radio: { stations: [], sources: [], categories: [], loaded: false, loading: false, error: '', q: '', cat: '全部', source: '', buffering: false, currentId: null },
     modal: null, // { type, title, key?, trackKey?, name? }
@@ -3088,24 +3090,96 @@
     else setTimeout(flush, 16);
   }
 
-  function appendSharedPlaylists(s, list) {
-    const wasEmpty = !(s.allItems || []).length;
-    const seen = new Set((s.allItems || []).map((p) => `${p.owner_id || ''}\u0000${p.id || ''}`));
+  function sharedItemKey(p) {
+    return `${(p && p.owner_id) || ''}\u0000${(p && p.id) || ''}`;
+  }
+
+  function sharedPeers() {
+    return ((S.p2p && S.p2p.peers) || []).filter((p) => p && p.online);
+  }
+
+  function sharedPeerSig() {
+    return sharedPeers().map((p) => p.id).filter(Boolean).sort().join(',');
+  }
+
+  function sharedMatchesLocal(p, q, node) {
+    if (!p) return false;
+    if (node && p.owner_id !== node) return false;
+    const kw = String(q || '').trim().toLowerCase();
+    if (!kw) return true;
+    const hay = [p.name, p.owner_name, p.owner_id].concat(Array.isArray(p.preview) ? p.preview : []).join(' ').toLowerCase();
+    return hay.includes(kw);
+  }
+
+  function cachedSharedPlaylists(q, node) {
+    const c = S.sharedCache;
+    const all = c && c.at ? (c.allItems || []) : [];
+    if (!all.length) return [];
+    return all.filter((p) => sharedMatchesLocal(p, q, node));
+  }
+
+  // 同 id 歌单以新数据覆盖，其它歌单去重追加；返回新增数量。
+  function mergeSharedList(target, list, replaceExisting) {
     let added = 0;
     for (const raw of (Array.isArray(list) ? list : [])) {
       if (!raw || typeof raw !== 'object') continue;
-      const key = `${raw.owner_id || ''}\u0000${raw.id || ''}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      s.allItems.push(raw);
+      const key = sharedItemKey(raw);
+      let idx = -1;
+      for (let i = 0; i < target.length; i++) {
+        if (sharedItemKey(target[i]) === key) { idx = i; break; }
+      }
+      if (idx >= 0) {
+        if (replaceExisting) target[idx] = raw;
+        continue;
+      }
+      target.push(raw);
       added++;
     }
-    if (added) {
+    return added;
+  }
+
+  function appendSharedPlaylists(s, list) {
+    const wasEmpty = !(s.allItems || []).length;
+    const added = mergeSharedList(s.allItems, list, true);
+    if (added || (Array.isArray(list) && list.length)) {
       applySharedPage(s);
       // 第一份歌单立即上屏，后续同批到达的歌单按帧合并刷新，既快又不抖动。
       scheduleSharedSync(wasEmpty);
     }
     return added;
+  }
+
+  function reconcileSharedItems(s) {
+    const fresh = s.freshItems || [];
+    const owners = new Set(s.freshOwners || []);
+    if (!s.seeded) return; // 未使用缓存时，流式过程中已实时累积在 allItems 中
+    const onlineIds = new Set(sharedPeers().map((p) => p.id));
+    const merged = fresh.slice();
+    const seen = new Set(merged.map(sharedItemKey));
+    for (const old of (s.seedItems || [])) {
+      const owner = old && old.owner_id;
+      if (owners.has(owner)) continue; // 该节点本次成功响应，以最新结果为准（包括已清空歌单）
+      if (onlineIds.size && !onlineIds.has(owner)) continue; // 节点已离线，不再展示旧缓存
+      const key = sharedItemKey(old);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(old);
+    }
+    if (merged.length || owners.size) {
+      s.allItems = merged;
+      s.seedItems = merged.slice();
+    }
+  }
+
+  function updateSharedCache(items, online, nodes) {
+    const c = S.sharedCache;
+    c.at = Date.now();
+    c.allItems = (Array.isArray(items) ? items : []).slice();
+    c.online = Number(online) || 0;
+    c.nodes = Number(nodes) || 0;
+    c.p2p = true;
+    c.peerSig = sharedPeerSig();
+    c.error = '';
   }
 
   function handleSharedStreamEvent(s, ev) {
@@ -3114,18 +3188,27 @@
       s.p2p = ev.p2p !== false;
       if (typeof ev.peers_online === 'number') s.online = ev.peers_online;
       s.nodes = 0;
+      s.freshItems = [];
+      s.freshOwners = [];
       s.streaming = true;
       s.loading = true;
       rerenderShared();
       return;
     }
     if (ev.type === 'playlist') {
-      if (ev.playlist) appendSharedPlaylists(s, [ev.playlist]);
+      if (ev.playlist) {
+        mergeSharedList(s.freshItems, [ev.playlist], true);
+        appendSharedPlaylists(s, [ev.playlist]);
+      }
       return;
     }
     if (ev.type === 'node') {
       s.nodes = (s.nodes || 0) + 1;
-      if (Array.isArray(ev.playlists) && ev.playlists.length) appendSharedPlaylists(s, ev.playlists);
+      if (ev.owner_id) s.freshOwners.push(ev.owner_id);
+      if (Array.isArray(ev.playlists) && ev.playlists.length) {
+        mergeSharedList(s.freshItems, ev.playlists, true);
+        appendSharedPlaylists(s, ev.playlists);
+      }
       return;
     }
     if (ev.type === 'done') {
@@ -3134,11 +3217,108 @@
       if (typeof ev.nodes === 'number') s.nodes = ev.nodes;
       s.streaming = false;
       s.loading = false;
+      reconcileSharedItems(s);
       const maxPage = Math.max(1, Math.ceil((s.allItems || []).length / s.pageSize));
       if (s.page > maxPage) s.page = maxPage;
       applySharedPage(s);
+      if (s.p2p && !s.q && !s.node) updateSharedCache(s.allItems, s.online, s.nodes);
       rerenderShared();
     }
+  }
+
+  // 后台预热：发现其他在线节点时就把它们公开的共享歌单汇总进内存缓存。
+  // 这样用户打开「共享歌单」页可直接看到内容，再由页面内的流式请求做最新一轮刷新。
+  async function prefetchSharedPlaylists(force = false) {
+    const c = S.sharedCache;
+    if (!force && c.at && Date.now() - c.at < 30000) return;
+    if (!sharedPeers().length) return;
+    if (c.loading) return;
+    if (S.view === 'shared' && S.shared.streaming) return;
+    c.loading = true;
+    const seq = ++c.seq;
+    const ctrl = new AbortController();
+    c.abort = ctrl;
+    const fresh = [];
+    const owners = new Set();
+    let online = 0;
+    let nodes = 0;
+    try {
+      const base = await desktopStreamBase();
+      if (c.seq !== seq) return;
+      const res = await fetch((base || '') + '/api/network/playlists/stream', {
+        signal: ctrl.signal,
+        headers: { Accept: 'application/x-ndjson' },
+      });
+      if (c.seq !== seq) return;
+      if (!res.ok || !res.body || typeof res.body.getReader !== 'function') throw new Error('prefetch failed');
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      const handleLine = (line) => {
+        const text = line.trim();
+        if (!text || c.seq !== seq) return;
+        let ev;
+        try { ev = JSON.parse(text); } catch (_) { return; }
+        if (!ev || typeof ev !== 'object') return;
+        if (ev.type === 'start' || ev.type === 'done') {
+          if (ev.p2p === false) return;
+          if (typeof ev.peers_online === 'number') online = ev.peers_online;
+          if (typeof ev.nodes === 'number') nodes = ev.nodes;
+        } else if (ev.type === 'playlist') {
+          if (ev.playlist) mergeSharedList(fresh, [ev.playlist], true);
+        } else if (ev.type === 'node') {
+          if (ev.owner_id) owners.add(ev.owner_id);
+          if (Array.isArray(ev.playlists) && ev.playlists.length) mergeSharedList(fresh, ev.playlists, true);
+        }
+      };
+      while (true) {
+        const { value, done } = await reader.read();
+        if (c.seq !== seq) { try { reader.cancel(); } catch (_) { /* ignore */ } return; }
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let nl;
+        while ((nl = buf.indexOf('\n')) >= 0) {
+          handleLine(buf.slice(0, nl));
+          buf = buf.slice(nl + 1);
+        }
+      }
+      buf += decoder.decode();
+      handleLine(buf.trim());
+      if (c.seq !== seq) return;
+      // 成功响应的节点以本轮结果为准；仍在线但本轮取回失败的节点保留旧缓存，离线节点则淘汰。
+      const onlineIds = new Set(sharedPeers().map((p) => p.id));
+      const merged = fresh.slice();
+      const seen = new Set(merged.map(sharedItemKey));
+      for (const old of (c.allItems || [])) {
+        const owner = old && old.owner_id;
+        if (owners.has(owner)) continue;
+        if (onlineIds.size && !onlineIds.has(owner)) continue;
+        const key = sharedItemKey(old);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        merged.push(old);
+      }
+      updateSharedCache(merged, online, nodes);
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+      // 预热失败不打扰用户，保留上一次缓存，等下一轮再试
+    } finally {
+      if (c.seq === seq) {
+        c.loading = false;
+        c.abort = null;
+      }
+    }
+  }
+
+  function maybePrefetchShared() {
+    const c = S.sharedCache;
+    const sig = sharedPeerSig();
+    if (!sig) return;
+    if (S.view === 'shared' && S.shared.streaming) return;
+    if (c.loading) return;
+    const peerChanged = c.peerSig && c.peerSig !== sig;
+    if (c.at && !peerChanged && Date.now() - c.at < 30000) return;
+    prefetchSharedPlaylists(true);
   }
 
   async function loadShared(page = 1, refresh = false) {
@@ -3146,6 +3326,13 @@
     if (typeof page !== 'number' || page < 1) page = 1;
     const input = $('#shared-q');
     const q = (input ? input.value : s.q).trim();
+    // 用户已进入共享歌单页，由页面内的流式请求接管；中止可能还在进行的后台预热，避免重复拉取。
+    const cache = S.sharedCache;
+    if (cache.loading) {
+      cache.seq++;
+      cache.loading = false;
+      if (cache.abort) { try { cache.abort.abort(); } catch (_) { /* ignore */ } cache.abort = null; }
+    }
     if (s.abort) { try { s.abort.abort(); } catch (_) { /* ignore */ } }
     const seq = (s.seq || 0) + 1;
     s.seq = seq;
@@ -3156,10 +3343,25 @@
     s.loading = true;
     s.streaming = true;
     s.error = '';
-    s.allItems = [];
-    s.items = [];
-    s.total = 0;
-    s.hasMore = false;
+    // 若有后台提前汇总好的缓存，先用它直接上屏，再由下面的流式请求在后台刷新。
+    const seed = (!refresh && cache.at) ? cachedSharedPlaylists(q, s.node) : [];
+    s.seeded = seed.length > 0;
+    s.seedItems = s.seeded ? seed.slice() : [];
+    s.freshItems = [];
+    s.freshOwners = [];
+    if (s.seeded) {
+      s.allItems = seed.slice();
+      s.p2p = cache.p2p !== false;
+      if (cache.online) s.online = cache.online;
+      const maxPage = Math.max(1, Math.ceil(s.allItems.length / s.pageSize));
+      if (s.page > maxPage) s.page = maxPage;
+      applySharedPage(s);
+    } else {
+      s.allItems = [];
+      s.items = [];
+      s.total = 0;
+      s.hasMore = false;
+    }
     s.syncQueued = false;
     scrollMainTop();
     renderView();
@@ -3746,6 +3948,7 @@
       renderViewKeepScroll();
     }
     renderSideFoot();
+    maybePrefetchShared();
   }
 
   async function loadHeat(force = false) {
@@ -4876,6 +5079,7 @@
           renderSideFoot();
         } catch (_) { /* ignore */ }
       }
+      maybePrefetchShared();
       if (S.view === 'history') { /* 不自动重绘，避免打断浏览 */ }
       if (S.view === 'shared' && S.shared.tab === 'now') loadNowPlaying(false);
       if (S.view !== 'update') loadUpdate();
