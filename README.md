@@ -42,7 +42,7 @@
 | 共享歌单 | 侧栏「共享歌单」页汇总所有在线节点公开的「我的列表」，支持按歌单名 / 节点名 / 歌单内歌曲搜索、分页浏览、直接播放与一键导入到我的列表；本机列表的新建、重命名、增删歌曲、删除都会自动重新发布到 Yao 网络 |
 | 电台 | 侧栏「电台」页内置约 100 个国内广播直播（央广 14 路、CRI、上海 / 北京 / 广东 / 江苏 / 浙江 / 山东 / 四川 / 东北 / 新疆等地方台及网络音乐台，共 30 个广播源）；支持关键词与类型 / 广播源筛选，点击电台直接收听，支持暂停 / 继续、底栏「直播」状态、单曲播放页电台信息与自动重连；MP3 / AAC 直连流与 HLS 流（内置 hls.js）均由本地服务代理并自动回退线路 |
 | 节点发现 | 同一局域网 mDNS 自动发现（与 yaod / yaoapp 共用 `_yao._udp.local`）；跨网络默认使用内置公网发现服务器（轻量 HTTP 登记 + STUN 公网 UDP 映射 + 定时拉取在线节点），也可改填自建服务器，并保留粘贴对方见面卡（`YAO1:...`）手动添加；取歌时同局域网在线节点优先于公网节点 |
-| 多语言与关于 | 支持简体中文 / English / 日本語 / 한국어 / Русский / Español；侧栏「关于」页展示版本号、运行平台、Go / SQLite 版本与技术栈，版本信息里的 `docs/HELP.md` 可直接点击打开内置使用帮助弹窗，页面下方附有版权声明（尊重著作权、支持正版音乐） |
+| 多语言与关于 | 支持简体中文 / English / 日本語 / 한국어 / Русский / Español；侧栏「关于」页展示版本号、运行平台、Go / SQLite 版本与技术栈，版本信息里的 `docs/HELP.md` 与 `docs/RELEASE_NOTES.md` 可直接点击打开内置使用帮助和版本更新日志弹窗，页面下方附有版权声明（尊重著作权、支持正版音乐） |
 | 界面风格 | 侧栏底部「界面风格」可在「经典深色」与「Smooth 玻璃」之间切换并自动记住选择：Smooth 玻璃借鉴开源项目 fursonek/smooth 的玻璃岛设计，提供流动氛围背景、半透明毛玻璃侧栏 / 主内容 / 胶囊播放器、卡片与按钮的悬停抬升和按压回弹、点击涟漪，以及随播放状态律动的音波指示；系统开启「减少动态效果」时自动降低动效 |
 | 更新 | 新版本运行后自动把当前可执行文件作为单个更新包共享到 Yao 网络；可在「更新」页检测各在线节点发布的更新包，并从多个节点并行分块拉取、校验后合并；支持断点续传（保留 `.part` 与断点元数据，重试时逐块校验后只补缺失块）；也可配置 GitHub Releases 作为外部检测源 |
 
@@ -141,7 +141,7 @@ go mod tidy
 
 # 桌面版（Go 本地服务 + 系统浏览器/PWA，Windows GUI 子系统）
 $env:CGO_ENABLED = "0"
-go build -tags "desktop,production" -trimpath -ldflags "-H windowsgui -s -w -X main.version=0.1.68" -o musicnet.exe .
+go build -tags "desktop,production" -trimpath -ldflags "-H windowsgui -s -w -X main.version=0.1.69" -o musicnet.exe .
 
 # headless 版（浏览器访问 / 自动化测试）
 go build -o musicnet-cli.exe .
@@ -155,7 +155,7 @@ go build -trimpath -ldflags "-s -w" -o musicnet-discovery.exe .\cmd\musicnet-dis
 发行安装包使用 NSIS 制作（`installer/musicnet.nsi`），按当前用户安装到 `%LOCALAPPDATA%\Programs\MusicNet`，无需管理员权限，也不需要安装 WebView2 Runtime；安装包只包含 Go 核心 exe 与文档，离线即可完成安装。安装成功后创建开始菜单 / 桌面快捷方式与卸载项；首次启动会以独立应用窗口打开播放器，并可一键安装 PWA 独立窗口。
 
 ```powershell
-# 先按上面的发行参数构建到 release\MusicNet-Desktop-v0.1.68-windows-amd64\musicnet.exe
+# 先按上面的发行参数构建到 release\MusicNet-Desktop-v0.1.69-windows-amd64\musicnet.exe
 makensis installer\musicnet.nsi
 ```
 
@@ -229,8 +229,9 @@ makensis installer\musicnet.nsi
 | GET | `/api/artist/links?name=` | 解析歌手主页链接（本地绑定 + MusicBrainz 官网 / 博客 / 社交 + 网易云歌手页，14 天本地缓存；失败来源 30 分钟后重试）→ `{artist, avatar, links[], updated_at}` |
 | POST | `/api/artist/links` | 为歌手绑定本机主页链接 `{name, url, label?}`（仅允许 http/https）→ `{artist, avatar, links[], updated_at}` |
 | GET | `/api/artist/activity?name=&refresh=0\|1` | 获取歌手近期全网动态（资讯 + 近期作品；30 分钟本地缓存，`refresh=1` 强制刷新，部分来源失败时 8 分钟后重试）→ `{name, avatar, news[], releases[], updated_at, partial?}` |
-| GET | `/api/about` | 关于页信息：`name / version / go_version / os / arch / platform / wails_version / sqlite_version / help_file` |
+| GET | `/api/about` | 关于页信息：`name / version / go_version / os / arch / platform / wails_version / sqlite_version / help_file / changelog_file` |
 | GET | `/api/about/help` | 内置使用帮助 `{title, file, markdown}`（正文来自内嵌的 `docs/HELP.md`） |
+| GET | `/api/about/changelog` | 内置版本更新日志 `{title, file, markdown}`（正文来自内嵌的 `docs/RELEASE_NOTES.md`） |
 
 ## 项目结构
 
@@ -250,6 +251,7 @@ internal/
 frontend/dist/            纯静态前端（index.html / style.css / app.js / hls.min.js）
 docs/ARCHITECTURE.md      架构与协议细节、验证记录
 docs/HELP.md              内置使用帮助（关于页弹窗内容源，随二进制内嵌）
+docs/RELEASE_NOTES.md     版本更新日志（关于页更新日志弹窗内容源，随二进制内嵌）
 release/                  本地发行包（v0.1.0 起）
 ```
 

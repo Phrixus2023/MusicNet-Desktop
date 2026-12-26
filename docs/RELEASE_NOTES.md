@@ -1,3 +1,16 @@
+# MusicNet Desktop v0.1.69
+
+发布日期：2026-12-27
+
+平台：Windows x64（`windows/amd64`），同时提供 Linux amd64 无界面种子节点
+
+## v0.1.69 关于页新增更新日志入口
+
+- 「关于」页版本信息中新增「更新日志」入口，点击后打开内置 `docs/RELEASE_NOTES.md` 弹窗，可按版本查看每个版本的更新内容。
+- 更新日志随程序内置，离线可查看，使用与内置使用帮助一致的阅读样式；界面标题与加载提示支持多语言。
+- 新增本地接口 `GET /api/about/changelog`；`GET /api/about` 增加返回 `changelog_file`。
+- 同步更新内置帮助、README 及发行包说明。
+
 # MusicNet Desktop v0.1.68
 
 发布日期：2026-12-27

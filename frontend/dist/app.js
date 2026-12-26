@@ -95,7 +95,7 @@
     heat: { data: null, map: {}, loading: false },
     now: { data: null, loading: false, error: '', seq: 0, at: 0, peerSig: '' },
     upd: { status: null, loading: false, polling: false, error: '' },
-    about: { info: null, loading: false, error: '', help: null, helpLoading: false, helpError: '' },
+    about: { info: null, loading: false, error: '', help: null, helpLoading: false, helpError: '', changelog: null, changelogLoading: false, changelogError: '' },
     cache: { input: null, libInput: '', limitInput: null, task: null, polling: false },
     queue: [],
     queueIndex: -1,
@@ -1761,6 +1761,7 @@
             <div class="card-row"><span>${T('界面语言')}</span><span>${esc(langDisplay)}</span></div>
             ${browser ? pwaAboutRow() : ''}
             <div class="card-row"><span>${T('帮助文件')}</span><button type="button" class="about-link kv-mono" data-act="open-help" title="${esc(T('打开帮助文件'))}">${esc(a.help_file || 'docs/HELP.md')}</button></div>
+            <div class="card-row"><span>${T('更新日志')}</span><button type="button" class="about-link kv-mono" data-act="open-changelog" title="${esc(T('打开更新日志'))}">${esc(a.changelog_file || 'docs/RELEASE_NOTES.md')}</button></div>
           </section>
           <section class="card">
             <h3>${T('技术栈')}</h3>
@@ -1807,6 +1808,26 @@
   function openHelpModal() {
     openModal({ type: 'help', title: '帮助文件' });
     loadHelp(false);
+  }
+
+  async function loadChangelog(force = false) {
+    if (S.about.changelogLoading) return;
+    if (S.about.changelog && !force) return;
+    S.about.changelogLoading = true;
+    S.about.changelogError = '';
+    if (S.modal && S.modal.type === 'changelog') renderModal();
+    try {
+      S.about.changelog = await api('GET', '/api/about/changelog');
+    } catch (e) {
+      S.about.changelogError = e.message || T('更新日志加载失败');
+    }
+    S.about.changelogLoading = false;
+    if (S.modal && S.modal.type === 'changelog') renderModal();
+  }
+
+  function openChangelogModal() {
+    openModal({ type: 'changelog', title: '更新日志' });
+    loadChangelog(false);
   }
 
   function langOptionLabel(l) {
@@ -4001,19 +4022,21 @@
       }
       body = `<div class="artist-home-head">${avatar}<div class="artist-home-meta"><div class="artist-home-name">${esc(m.artist || m.name || '')}</div><div class="artist-home-tip">${T('收录近期全网资讯与新作品，点击条目在系统浏览器中查看原文。')}${updated}</div></div></div>${content}`;
       foot = `<button class="btn ghost" data-act="artist-activity-refresh"${m.loading || m.refreshing ? ' disabled' : ''}>${m.refreshing ? T('刷新中…') : T('刷新')}</button><button class="btn ghost" data-act="modal-cancel">${T('关闭')}</button>`;
-    } else if (m.type === 'help') {
-      const h = S.about.help;
-      if (S.about.helpLoading && !h) {
-        body = `<div class="modal-empty">${T('正在加载帮助文件…')}</div>`;
-      } else if (S.about.helpError && !h) {
-        body = `<div class="empty err">${esc(T('帮助文件加载失败：{err}', { err: S.about.helpError }))}</div>`;
+    } else if (m.type === 'help' || m.type === 'changelog') {
+      const doc = m.type === 'help' ? S.about.help : S.about.changelog;
+      const loading = m.type === 'help' ? S.about.helpLoading : S.about.changelogLoading;
+      const err = m.type === 'help' ? S.about.helpError : S.about.changelogError;
+      if (loading && !doc) {
+        body = `<div class="modal-empty">${T(m.type === 'help' ? '正在加载帮助文件…' : '正在加载更新日志…')}</div>`;
+      } else if (err && !doc) {
+        body = `<div class="empty err">${esc(m.type === 'help' ? T('帮助文件加载失败：{err}', { err }) : T('更新日志加载失败：{err}', { err }))}</div>`;
       } else {
-        body = `<div class="help-doc">${mdToHtml(h ? h.markdown : '')}</div>`;
+        body = `<div class="help-doc">${mdToHtml(doc ? doc.markdown : '')}</div>`;
       }
       foot = `<button class="btn ghost" data-act="modal-cancel">${T('关闭')}</button>`;
     }
     root.innerHTML = `<div class="modal-mask" data-act="modal-cancel"></div>
-      <div class="modal${m.type === 'help' ? ' modal-wide' : ''}${m.type === 'artist-activity' ? ' modal-artist-activity' : ''}" role="dialog">
+      <div class="modal${(m.type === 'help' || m.type === 'changelog') ? ' modal-wide' : ''}${m.type === 'artist-activity' ? ' modal-artist-activity' : ''}" role="dialog">
         <div class="modal-head"><div class="modal-title">${esc(T(m.title || ''))}</div><button class="icon-btn" data-act="modal-cancel" title="${T('关闭')}">${ICON.close}</button></div>
         <div class="modal-body">${body}</div>
         <div class="modal-foot">${foot}</div>
@@ -4961,6 +4984,9 @@
         break;
       case 'open-help':
         openHelpModal();
+        break;
+      case 'open-changelog':
+        openChangelogModal();
         break;
       default: break;
     }

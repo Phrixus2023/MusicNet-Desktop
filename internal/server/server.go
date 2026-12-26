@@ -79,6 +79,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/status", s.handleStatus)
 	s.mux.HandleFunc("GET /api/about", s.handleAbout)
 	s.mux.HandleFunc("GET /api/about/help", s.handleAboutHelp)
+	s.mux.HandleFunc("GET /api/about/changelog", s.handleAboutChangelog)
 	s.mux.HandleFunc("GET /api/settings", s.handleGetSettings)
 	s.mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
 	s.mux.HandleFunc("GET /api/search", s.handleSearch)
@@ -177,6 +178,7 @@ func (s *Server) handleAbout(w http.ResponseWriter, r *http.Request) {
 		"wails_version":  wailsVer,
 		"sqlite_version": sqliteVer,
 		"help_file":      "docs/HELP.md",
+		"changelog_file": "docs/RELEASE_NOTES.md",
 	})
 }
 
@@ -186,6 +188,15 @@ func (s *Server) handleAboutHelp(w http.ResponseWriter, r *http.Request) {
 		"title":    "MusicNet 使用帮助",
 		"file":     "docs/HELP.md",
 		"markdown": docs.HelpMD,
+	})
+}
+
+// handleAboutChangelog 返回随程序内置的版本更新日志内容。
+func (s *Server) handleAboutChangelog(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"title":    "MusicNet 更新日志",
+		"file":     "docs/RELEASE_NOTES.md",
+		"markdown": docs.ChangelogMD,
 	})
 }
 

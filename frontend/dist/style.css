@@ -950,6 +950,7 @@ body[data-skin="smooth"] .artist-release-item:hover { background: rgba(255, 255,
 .modal-wide .modal-body { overflow-y: auto; max-height: calc(86vh - 110px); }
 .help-doc { color: var(--sub); font-size: 13px; line-height: 1.75; padding-right: 4px; }
 .help-doc h2 { margin: 4px 0 10px; font-size: 19px; color: var(--text); }
+.help-doc h2:not(:first-child) { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--line-soft); }
 .help-doc h3 { margin: 18px 0 7px; font-size: 15px; color: var(--text); border-left: 3px solid var(--accent); padding-left: 8px; }
 .help-doc h4, .help-doc h5 { margin: 14px 0 6px; font-size: 13.5px; color: var(--text); }
 .help-doc p { margin: 6px 0; }
