@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 )
@@ -157,5 +158,49 @@ func TestLiveResolve(t *testing.T) {
 		if len(p.Links) == 0 {
 			t.Errorf("%s: no links resolved", name)
 		}
+	}
+}
+
+func TestCustomLinkMeta(t *testing.T) {
+	cases := []struct{ in, kind, label string }{
+		{"https://www.douyin.com/user/MS4wLjABAAAA", "douyin", "抖音"},
+		{"https://v.douyin.com/abc/", "douyin", "抖音"},
+		{"https://weibo.com/u/123", "weibo", "微博"},
+		{"https://space.bilibili.com/123", "bilibili", "哔哩哔哩"},
+		{"https://www.xiaohongshu.com/user/profile/abc", "xiaohongshu", "小红书"},
+		{"https://www.youtube.com/@jaychou", "youtube", "YouTube 频道"},
+		{"https://x.com/jaychou", "x", "X"},
+		{"https://example.com/blog/jay", "custom", "我的绑定"},
+	}
+	for _, c := range cases {
+		k, l := CustomLinkMeta(c.in)
+		if k != c.kind || l != c.label {
+			t.Errorf("CustomLinkMeta(%q) = (%q,%q), want (%q,%q)", c.in, k, l, c.kind, c.label)
+		}
+	}
+}
+
+func TestAddDouyinLinkAndMigrateLegacy(t *testing.T) {
+	dir := t.TempDir()
+	legacy := `{"profiles":{"周杰伦":{"name":"周杰伦","links":[{"label":"我的绑定","url":"https://www.douyin.com/user/abc","kind":"custom","source":"local"}],"updated_at":1798268600}}}`
+	if err := os.WriteFile(filepath.Join(dir, "artist_links.json"), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	migrated := copyProfile(s.profiles[normName("周杰伦")])
+	s.mu.Unlock()
+	if len(migrated.Links) != 1 || migrated.Links[0].Kind != "douyin" || migrated.Links[0].Label != "抖音" {
+		t.Fatalf("legacy migration got %+v", migrated.Links)
+	}
+	p, err := s.AddLink("周杰伦", "https://v.douyin.com/xyz/", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Links) == 0 || p.Links[0].Kind != "douyin" || p.Links[0].Label != "抖音" {
+		t.Fatalf("AddLink douyin got %+v", p.Links)
 	}
 }

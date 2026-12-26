@@ -63,7 +63,7 @@ type Service struct {
 const (
 	defaultMBBase = "https://musicbrainz.org/ws/2"
 	defaultNEBase = "https://music.163.com/api"
-	mbUserAgent   = "MusicNet-Desktop/0.1.66 (https://github.com/Phrixus2023/MusicNet-Desktop)"
+	mbUserAgent   = "MusicNet-Desktop/0.1.67 (https://github.com/Phrixus2023/MusicNet-Desktop)"
 )
 
 // Open 打开（或创建）数据目录下的歌手主页缓存。
@@ -87,7 +87,65 @@ func Open(dataDir string, logf func(format string, args ...any)) (*Service, erro
 			s.profiles = f.Profiles
 		}
 	}
+	// 旧版本手动绑定的链接统一叫「我的绑定」；启动时按域名补齐平台标签（如抖音）。
+	changed := false
+	for _, p := range s.profiles {
+		for i := range p.Links {
+			l := &p.Links[i]
+			if l.Source != "local" || (l.Kind != "" && l.Kind != "custom") {
+				continue
+			}
+			k, lab := CustomLinkMeta(l.URL)
+			if k != "custom" && k != l.Kind {
+				l.Kind = k
+				if l.Label == "" || l.Label == "我的绑定" {
+					l.Label = lab
+				}
+				changed = true
+			}
+		}
+	}
+	if changed {
+		s.saveLocked()
+	}
 	return s, nil
+}
+
+// CustomLinkMeta 根据手动绑定的主页链接域名推断平台类型与显示名。
+func CustomLinkMeta(rawURL string) (kind, label string) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return "custom", "我的绑定"
+	}
+	h := strings.ToLower(strings.TrimPrefix(u.Hostname(), "www."))
+	has := func(domains ...string) bool {
+		for _, d := range domains {
+			if h == d || strings.HasSuffix(h, "."+d) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case has("douyin.com", "iesdouyin.com"):
+		return "douyin", "抖音"
+	case has("weibo.com", "weibo.cn"):
+		return "weibo", "微博"
+	case has("bilibili.com", "b23.tv"):
+		return "bilibili", "哔哩哔哩"
+	case has("xiaohongshu.com", "xhslink.com"):
+		return "xiaohongshu", "小红书"
+	case has("youtube.com", "youtu.be"):
+		return "youtube", "YouTube 频道"
+	case has("x.com", "twitter.com"):
+		return "x", "X"
+	case has("facebook.com", "fb.com"):
+		return "facebook", "Facebook"
+	case has("instagram.com"):
+		return "instagram", "Instagram"
+	default:
+		return "custom", "我的绑定"
+	}
 }
 
 // CleanName 取主歌手名并清理常见分隔符（"周杰伦 / 费玉清" → "周杰伦"）。
@@ -292,9 +350,10 @@ func (s *Service) AddLink(rawName, rawURL, label string) (Profile, error) {
 	if err != nil {
 		return Profile{}, err
 	}
+	autoKind, autoLabel := CustomLinkMeta(cleanURL)
 	label = strings.TrimSpace(label)
 	if label == "" {
-		label = "我的绑定"
+		label = autoLabel
 	}
 	if len([]rune(label)) > 30 {
 		label = string([]rune(label)[:30])
@@ -312,8 +371,16 @@ func (s *Service) AddLink(rawName, rawURL, label string) (Profile, error) {
 		s.profiles[key] = p
 		created = true
 	}
-	for _, l := range p.Links {
-		if l.URL == cleanURL {
+	for i := range p.Links {
+		if p.Links[i].URL == cleanURL {
+			l := &p.Links[i]
+			if l.Source == "local" && (l.Kind == "" || l.Kind == "custom") && autoKind != "custom" {
+				l.Kind = autoKind
+				if l.Label == "" || l.Label == "我的绑定" {
+					l.Label = autoLabel
+				}
+				s.saveLocked()
+			}
 			return copyProfile(p), nil
 		}
 	}
@@ -327,7 +394,7 @@ func (s *Service) AddLink(rawName, rawURL, label string) (Profile, error) {
 	if localCount >= 8 {
 		return Profile{}, errors.New("该歌手绑定主页过多（最多 8 条）")
 	}
-	p.Links = append([]Link{{Label: label, URL: cleanURL, Kind: "custom", Source: "local"}}, p.Links...)
+	p.Links = append([]Link{{Label: label, URL: cleanURL, Kind: autoKind, Source: "local"}}, p.Links...)
 	p.UpdatedAt = s.now().Unix()
 	if created {
 		// 只有本地绑定、尚未做过自动解析时标记为部分资料，30 分钟后自动补齐外部主页。

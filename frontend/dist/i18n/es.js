@@ -568,5 +568,6 @@ window.I18N_DICTS.es = {
   "哔哩哔哩": "Bilibili",
   "抖音": "Douyin",
   "小红书": "Xiaohongshu",
-  "主页": "Página principal"
+  "主页": "Página principal",
+  "YouTube 频道": "Canal de YouTube"
 };

@@ -435,7 +435,15 @@
     if (kind === 'blog') return T('博客');
     if (kind === 'bandcamp') return 'Bandcamp';
     if (kind === 'netease') return T('网易云音乐歌手页');
-    if (kind === 'custom') return (l && l.label) || T('我的绑定');
+    if (kind === 'douyin') return T('抖音');
+    if (kind === 'weibo') return T('微博');
+    if (kind === 'bilibili') return T('哔哩哔哩');
+    if (kind === 'xiaohongshu') return T('小红书');
+    if (kind === 'youtube') return T('YouTube 频道');
+    if (kind === 'x') return 'X';
+    if (kind === 'facebook') return 'Facebook';
+    if (kind === 'instagram') return 'Instagram';
+    if (kind === 'custom') return T((l && l.label) || '我的绑定');
     if (kind === 'social' || kind === 'video') return T((l && l.label) || (kind === 'social' ? '社交主页' : '视频频道'));
     return T((l && l.label) || '主页');
   }

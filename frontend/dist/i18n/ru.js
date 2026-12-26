@@ -568,5 +568,6 @@ window.I18N_DICTS.ru = {
   "哔哩哔哩": "Bilibili",
   "抖音": "Douyin",
   "小红书": "Xiaohongshu",
-  "主页": "Главная страница"
+  "主页": "Главная страница",
+  "YouTube 频道": "YouTube-канал"
 };
