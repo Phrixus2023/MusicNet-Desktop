@@ -1,6 +1,7 @@
 // Package artist 解析并缓存歌手主页链接：优先使用用户本机手动绑定的主页，
 // 其次从 MusicBrainz（官方网站 / 博客 / Bandcamp / 社交主页）和网易云音乐歌手页解析。
-// 结果按歌手名缓存在数据目录的 artist_links.json，避免每次右键都重复请求外部接口。
+// 结果按歌手名缓存在数据目录的 artist_links.json，避免每次右键都重复请求外部接口；
+// 同一服务也负责抓取歌手近期全网资讯与网易云新作品（artist_activity.json）。
 package artist
 
 import (
@@ -43,27 +44,34 @@ type storedFile struct {
 	Profiles map[string]*Profile `json:"profiles"`
 }
 
-// Service 负责歌手主页解析与持久化缓存。
+// Service 负责歌手主页解析与持久化缓存，同时提供歌手近期动态（资讯 + 新作品）。
 type Service struct {
-	mu       sync.Mutex
-	path     string
-	profiles map[string]*Profile
-	client   *http.Client
-	logf     func(format string, args ...any)
-	now      func() time.Time
-	cacheTTL time.Duration
+	mu         sync.Mutex
+	path       string
+	profiles   map[string]*Profile
+	activities map[string]*Activity
+	client     *http.Client
+	logf       func(format string, args ...any)
+	now        func() time.Time
+	cacheTTL   time.Duration
+
+	activityPath       string
+	activityTTL        time.Duration
+	activityPartialTTL time.Duration
 
 	mbMu   sync.Mutex
 	mbNext time.Time
 
-	mbBase string
-	neBase string
+	mbBase        string
+	neBase        string
+	newsBase      string
+	baiduNewsBase string
 }
 
 const (
 	defaultMBBase = "https://musicbrainz.org/ws/2"
 	defaultNEBase = "https://music.163.com/api"
-	mbUserAgent   = "MusicNet-Desktop/0.1.67 (https://github.com/Phrixus2023/MusicNet-Desktop)"
+	mbUserAgent   = "MusicNet-Desktop/0.1.68 (https://github.com/Phrixus2023/MusicNet-Desktop)"
 )
 
 // Open 打开（或创建）数据目录下的歌手主页缓存。
@@ -72,19 +80,31 @@ func Open(dataDir string, logf func(format string, args ...any)) (*Service, erro
 		logf = func(string, ...any) {}
 	}
 	s := &Service{
-		path:     filepath.Join(dataDir, "artist_links.json"),
-		profiles: map[string]*Profile{},
-		client:   &http.Client{Timeout: 8 * time.Second},
-		logf:     logf,
-		now:      time.Now,
-		cacheTTL: 14 * 24 * time.Hour,
-		mbBase:   defaultMBBase,
-		neBase:   defaultNEBase,
+		path:               filepath.Join(dataDir, "artist_links.json"),
+		profiles:           map[string]*Profile{},
+		activityPath:       filepath.Join(dataDir, "artist_activity.json"),
+		activities:         map[string]*Activity{},
+		client:             &http.Client{Timeout: 8 * time.Second},
+		logf:               logf,
+		now:                time.Now,
+		cacheTTL:           14 * 24 * time.Hour,
+		activityTTL:        30 * time.Minute,
+		activityPartialTTL: 8 * time.Minute,
+		mbBase:             defaultMBBase,
+		neBase:             defaultNEBase,
+		newsBase:           defaultNewsBase,
+		baiduNewsBase:      defaultBaiduNewsBase,
 	}
 	if b, err := os.ReadFile(s.path); err == nil && len(b) > 0 {
 		var f storedFile
 		if json.Unmarshal(b, &f) == nil && f.Profiles != nil {
 			s.profiles = f.Profiles
+		}
+	}
+	if b, err := os.ReadFile(s.activityPath); err == nil && len(b) > 0 {
+		var f storedActivityFile
+		if json.Unmarshal(b, &f) == nil && f.Activities != nil {
+			s.activities = f.Activities
 		}
 	}
 	// 旧版本手动绑定的链接统一叫「我的绑定」；启动时按域名补齐平台标签（如抖音）。
@@ -528,7 +548,9 @@ type neSearchResp struct {
 	} `json:"result"`
 }
 
-func (s *Service) resolveNetease(ctx context.Context, name string) ([]Link, string, error) {
+// searchNeteaseArtist 在网易云音乐搜索歌手并返回最匹配的歌手 ID 与头像。
+// 未命中时返回 (0, "", nil)，网络或接口错误才返回 error。
+func (s *Service) searchNeteaseArtist(ctx context.Context, name string) (int64, string, error) {
 	q := url.Values{}
 	q.Set("s", name)
 	q.Set("type", "100")
@@ -540,7 +562,7 @@ func (s *Service) resolveNetease(ctx context.Context, name string) ([]Link, stri
 	}
 	if err := s.doJSON(ctx, http.MethodGet, s.neBase+"/search/get/web?"+q.Encode(), headers, &out, 6*time.Second); err != nil {
 		s.logf("[artist] 网易云歌手搜索 %s 失败: %v", name, err)
-		return nil, "", err
+		return 0, "", err
 	}
 	want := normName(name)
 	bestRank := 0
@@ -571,12 +593,23 @@ func (s *Service) resolveNetease(ctx context.Context, name string) ([]Link, stri
 	}
 	if bestIdx >= 0 {
 		a := out.Result.Artists[bestIdx]
+		return a.ID, strings.TrimSpace(a.PicURL), nil
+	}
+	return 0, "", nil
+}
+
+func (s *Service) resolveNetease(ctx context.Context, name string) ([]Link, string, error) {
+	id, pic, err := s.searchNeteaseArtist(ctx, name)
+	if err != nil {
+		return nil, "", err
+	}
+	if id > 0 {
 		return []Link{{
 			Label:  "网易云音乐歌手页",
-			URL:    fmt.Sprintf("https://music.163.com/#/artist?id=%d", a.ID),
+			URL:    fmt.Sprintf("https://music.163.com/#/artist?id=%d", id),
 			Kind:   "netease",
 			Source: "netease",
-		}}, strings.TrimSpace(a.PicURL), nil
+		}}, pic, nil
 	}
 	return nil, "", nil
 }

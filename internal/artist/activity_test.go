@@ -1,0 +1,236 @@
+package artist
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestParse360NewsHTML(t *testing.T) {
+	page := `<!doctype html><html><body><ul class="result">
+<li class="full-txt res-list" data-url="https://example.com/news/1">
+  <a href="https://example.com/news/1" title="周杰伦 到访宇树科技">
+    <h3 class="g-title js-title"><div class="g-title-inner"><div class="g-txt-inner"><em>周杰伦</em> 到访宇树科技</div></div></h3>
+    <p class="summary g-ellipsis3">近日播出的综艺中，周杰伦一行到访宇树科技 &amp; 现场交流。</p>
+    <p class="g-linkinfo"><cite class="sitename">金融界</cite><span class="g-linkinfo-txt time">2天前</span></p>
+    <ul><li><img src="x.png"></li><li><img src="y.png"></li></ul>
+  </a>
+</li>
+<li class="res-list pure-txt" data-url="https://example.com/news/2">
+  <a href="https://example.com/news/2"><h3 class="g-title">周杰伦 新专辑消息</h3><p class="summary">摘要二</p><cite class="sitename">新浪娱乐</cite><span class="time">3天前</span></a>
+</li>
+<li class="res-list" data-url="https://example.com/news/1">
+  <a href="https://example.com/news/1"><h3 class="g-title">重复条目</h3></a>
+</li>
+</ul></body></html>`
+	items := parse360NewsHTML(page)
+	if len(items) != 2 {
+		t.Fatalf("got %d items: %+v", len(items), items)
+	}
+	if items[0].Title != "周杰伦 到访宇树科技" || items[0].Source != "金融界" || items[0].Time != "2天前" || items[0].URL != "https://example.com/news/1" {
+		t.Fatalf("unexpected first item: %+v", items[0])
+	}
+	if !strings.Contains(items[0].Summary, "周杰伦一行到访宇树科技 & 现场交流") {
+		t.Fatalf("summary not cleaned: %q", items[0].Summary)
+	}
+	if items[1].Title != "周杰伦 新专辑消息" || items[1].Source != "新浪娱乐" {
+		t.Fatalf("unexpected second item: %+v", items[1])
+	}
+}
+
+func TestParseBaiduNewsHTML(t *testing.T) {
+	page := `<html><body>
+<!--s-data:{"title":"<em>周杰伦</em>晒与昆凌合照","titleUrl":"https://example.com/b/1","summary":"摘要 &quot;测试&quot; <em>周杰伦</em>","dispTime":"前天13:39","sourceName":"金融界"}-->
+<!--s-data:{"title":"非新闻","titleUrl":"javascript:alert(1)"}-->
+</body></html>`
+	items, err := parseBaiduNewsHTML(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("got %d items: %+v", len(items), items)
+	}
+	it := items[0]
+	if it.Title != "周杰伦晒与昆凌合照" || it.Summary != `摘要 "测试" 周杰伦` || it.Source != "金融界" || it.Time != "前天13:39" || it.URL != "https://example.com/b/1" {
+		t.Fatalf("unexpected item: %+v", it)
+	}
+
+	captcha := `<html><title>安全验证码-独立验证</title><body>请完成验证</body></html>`
+	if _, err := parseBaiduNewsHTML(captcha); err == nil {
+		t.Fatal("expected captcha error")
+	}
+}
+
+func TestActivitySourcesCacheAndPersist(t *testing.T) {
+	const newsPage = `<html><body><ul>
+<li class="res-list" data-url="https://example.com/news/1">
+  <a href="https://example.com/news/1"><h3 class="g-title"><em>周杰伦</em> 近期动态</h3><p class="summary">摘要</p><cite class="sitename">新浪娱乐</cite><span class="time">1天前</span></a>
+</li></ul></body></html>`
+
+	released := time.Date(2026, 2, 14, 0, 0, 0, 0, time.FixedZone("CST", 8*3600))
+	var newsCalls, neSearchCalls, albumCalls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ns":
+			atomic.AddInt32(&newsCalls, 1)
+			if r.URL.Query().Get("q") != "周杰伦" {
+				t.Errorf("unexpected news query: %s", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(newsPage))
+		case "/search/get/web":
+			atomic.AddInt32(&neSearchCalls, 1)
+			_ = writeTestJSON(w, map[string]any{
+				"result": map[string]any{"artists": []map[string]any{
+					{"id": 6452, "name": "周杰伦", "picUrl": "https://example.com/avatar.jpg"},
+				}},
+			})
+		case "/artist/albums/6452":
+			atomic.AddInt32(&albumCalls, 1)
+			_ = writeTestJSON(w, map[string]any{
+				"code":   200,
+				"artist": map[string]any{"picUrl": "https://example.com/avatar2.jpg"},
+				"hotAlbums": []map[string]any{
+					{"id": 11, "name": "太阳之子", "publishTime": released.UnixMilli(), "size": 13, "picUrl": "https://example.com/cover.jpg"},
+					{"id": 12, "name": "恒星不忘", "publishTime": released.AddDate(0, -1, 0).UnixMilli(), "size": 1, "picUrl": ""},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	s, err := Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 27, 1, 0, 0, 0, time.Local)
+	s.now = func() time.Time { return now }
+	s.newsBase = srv.URL + "/ns"
+	s.neBase = srv.URL
+	s.baiduNewsBase = srv.URL + "/baidu"
+	s.client = srv.Client()
+
+	act := s.Activity(context.Background(), "周杰伦 / 费玉清", false)
+	if act.Name != "周杰伦" || len(act.News) != 1 || len(act.Releases) != 2 {
+		t.Fatalf("unexpected activity: %+v", act)
+	}
+	if act.Avatar != "https://example.com/avatar.jpg" || act.Partial || act.UpdatedAt != now.Unix() {
+		t.Fatalf("unexpected metadata: %+v", act)
+	}
+	if act.News[0].Title != "周杰伦 近期动态" || act.News[0].Source != "新浪娱乐" || act.News[0].Time != "1天前" {
+		t.Fatalf("unexpected news: %+v", act.News[0])
+	}
+	if act.Releases[0].Title != "太阳之子" || act.Releases[0].Date != "2026-02-14" || act.Releases[0].Tracks != 13 || act.Releases[0].URL != "https://music.163.com/#/album?id=11" {
+		t.Fatalf("unexpected release: %+v", act.Releases[0])
+	}
+
+	// 第二次命中缓存，不再请求网络。
+	now = now.Add(10 * time.Minute)
+	_ = s.Activity(context.Background(), "周杰伦", false)
+	if newsCalls != 1 || neSearchCalls != 1 || albumCalls != 1 {
+		t.Fatalf("cache miss: news=%d search=%d albums=%d", newsCalls, neSearchCalls, albumCalls)
+	}
+
+	// 强制刷新会重新抓取。
+	_ = s.Activity(context.Background(), "周杰伦", true)
+	if newsCalls != 2 || neSearchCalls != 2 || albumCalls != 2 {
+		t.Fatalf("refresh did not refetch: news=%d search=%d albums=%d", newsCalls, neSearchCalls, albumCalls)
+	}
+
+	// 重新打开服务仍能读到持久化缓存（不触发新的网络请求）。
+	if _, err := os.Stat(filepath.Join(dir, "artist_activity.json")); err != nil {
+		t.Fatalf("activity cache not saved: %v", err)
+	}
+	s2, err := Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2.now = func() time.Time { return now.Add(5 * time.Minute) }
+	got := s2.Activity(context.Background(), "周杰伦", false)
+	if got.Name != "周杰伦" || len(got.News) != 1 || len(got.Releases) != 2 {
+		t.Fatalf("reloaded activity = %+v", got)
+	}
+}
+
+func TestActivityFallsBackToBaiduAndPartial(t *testing.T) {
+	const baiduPage = `<html><body><!--s-data:{"title":"<em>周杰伦</em> 百度资讯","titleUrl":"https://example.com/b/1","summary":"百度摘要","dispTime":"昨天12:15","sourceName":"北晚在线"}--></body></html>`
+	var baiduCalls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ns":
+			http.Error(w, "boom", http.StatusInternalServerError)
+		case "/baidu":
+			atomic.AddInt32(&baiduCalls, 1)
+			_, _ = w.Write([]byte(baiduPage))
+		case "/search/get/web":
+			_ = writeTestJSON(w, map[string]any{"result": map[string]any{"artists": []map[string]any{}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	s, err := Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.newsBase = srv.URL + "/ns"
+	s.baiduNewsBase = srv.URL + "/baidu"
+	s.neBase = srv.URL
+	s.client = srv.Client()
+
+	act := s.Activity(context.Background(), "周杰伦", false)
+	if act.Partial {
+		t.Fatalf("expected no partial when fallback succeeds and netease succeeds empty: %+v", act)
+	}
+	if len(act.News) != 1 || act.News[0].Title != "周杰伦 百度资讯" || act.News[0].Source != "北晚在线" {
+		t.Fatalf("unexpected fallback news: %+v", act.News)
+	}
+	if len(act.Releases) != 0 || baiduCalls != 1 {
+		t.Fatalf("releases=%d baiduCalls=%d", len(act.Releases), baiduCalls)
+	}
+}
+
+func TestLiveActivity(t *testing.T) {
+	if os.Getenv("MUSICNET_LIVE_TEST") != "1" {
+		t.Skip("set MUSICNET_LIVE_TEST=1 to run live artist activity test")
+	}
+	s, err := Open(t.TempDir(), t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"周杰伦", "Radiohead"} {
+		a := s.Activity(context.Background(), name, false)
+		t.Logf("%s: partial=%v avatar=%s news=%d releases=%d", name, a.Partial, a.Avatar, len(a.News), len(a.Releases))
+		for i, n := range a.News {
+			if i >= 3 {
+				break
+			}
+			t.Logf("  news[%d]: %s | %s | %s | %s", i, n.Title, n.Source, n.Time, n.URL)
+		}
+		for i, r := range a.Releases {
+			if i >= 3 {
+				break
+			}
+			t.Logf("  release[%d]: %s | %s | %d tracks | %s", i, r.Title, r.Date, r.Tracks, r.URL)
+		}
+		if len(a.News) == 0 && len(a.Releases) == 0 {
+			t.Errorf("%s: no activity resolved", name)
+		}
+	}
+}
+
+func writeTestJSON(w http.ResponseWriter, v any) error {
+	w.Header().Set("Content-Type", "application/json")
+	return json.NewEncoder(w).Encode(v)
+}

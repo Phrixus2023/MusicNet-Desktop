@@ -31,6 +31,22 @@ func (s *Server) handleArtistLinks(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleArtistActivity 返回歌手近期全网动态（新闻资讯 + 近期发行作品）。
+func (s *Server) handleArtistActivity(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	if name == "" {
+		writeErr(w, http.StatusBadRequest, "缺少歌手名")
+		return
+	}
+	refresh := r.URL.Query().Get("refresh") == "1" || strings.EqualFold(r.URL.Query().Get("refresh"), "true")
+	if s.d.Artists == nil {
+		writeJSON(w, http.StatusOK, artist.Activity{Name: artist.CleanName(name), News: []artist.ActivityItem{}, Releases: []artist.ReleaseItem{}})
+		return
+	}
+	a := s.d.Artists.Activity(r.Context(), name, refresh)
+	writeJSON(w, http.StatusOK, a)
+}
+
 // handleArtistLinkBind 为歌手绑定一个本地主页链接（博客 / 微博 / B站 / 官网等）。
 func (s *Server) handleArtistLinkBind(w http.ResponseWriter, r *http.Request) {
 	if s.d.Artists == nil {

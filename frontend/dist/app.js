@@ -478,6 +478,56 @@
     }
   }
 
+  async function openArtistActivity(rawArtist) {
+    const artist = String(rawArtist || '').trim();
+    if (!artist) { toast(T('歌曲没有歌手信息')); return; }
+    const reqName = artist;
+    openModal({
+      type: 'artist-activity', title: '作者动态', name: reqName, artist: reqName,
+      loading: true, refreshing: false, news: [], releases: [], avatar: '',
+      updated_at: 0, partial: false, error: '',
+    });
+    await loadArtistActivity(reqName, false);
+  }
+
+  async function loadArtistActivity(reqName, forceRefresh) {
+    const m = S.modal;
+    if (!m || m.type !== 'artist-activity' || m.name !== reqName) return;
+    if (forceRefresh) { m.refreshing = true; renderModal(); }
+    try {
+      const path = '/api/artist/activity?name=' + encodeURIComponent(reqName) + (forceRefresh ? '&refresh=1' : '');
+      const r = await api('GET', path);
+      if (!S.modal || S.modal.type !== 'artist-activity' || S.modal.name !== reqName) return;
+      S.modal.loading = false;
+      S.modal.refreshing = false;
+      S.modal.news = Array.isArray(r.news) ? r.news : [];
+      S.modal.releases = Array.isArray(r.releases) ? r.releases : [];
+      S.modal.avatar = r.avatar || '';
+      S.modal.artist = r.artist || r.name || reqName;
+      S.modal.updated_at = r.updated_at || 0;
+      S.modal.partial = !!r.partial;
+      S.modal.error = '';
+      renderModal();
+    } catch (e) {
+      if (!S.modal || S.modal.type !== 'artist-activity' || S.modal.name !== reqName) return;
+      S.modal.loading = false;
+      S.modal.refreshing = false;
+      if (forceRefresh && ((S.modal.news || []).length || (S.modal.releases || []).length)) {
+        toast(e.message || T('刷新失败'));
+        renderModal();
+        return;
+      }
+      S.modal.error = e.message || '';
+      renderModal();
+    }
+  }
+
+  async function refreshArtistActivity() {
+    const m = S.modal;
+    if (!m || m.type !== 'artist-activity' || m.loading || m.refreshing) return;
+    await loadArtistActivity(m.name, true);
+  }
+
   async function bindArtistHomepage() {
     const m = S.modal;
     if (!m || m.type !== 'artist-links' || m.loading) return;
@@ -3903,6 +3953,54 @@
         ${content}
         ${m.loading ? '' : `<div class="field artist-bind-field"><label>${T('绑定歌手主页（博客 / 微博 / B站 / 官网等）')}</label><div class="row"><input id="artist-bind-input" maxlength="600" placeholder="https://..." value="${esc(m.bindUrl || '')}" autocomplete="off"><button class="btn primary" data-act="artist-bind-confirm">${T('绑定')}</button></div></div>`}`;
       foot = `<button class="btn ghost" data-act="modal-cancel">${T('关闭')}</button>`;
+    } else if (m.type === 'artist-activity') {
+      const news = m.news || [];
+      const releases = m.releases || [];
+      const updated = m.updated_at ? T(' · 更新于 {time}', { time: fmtWhen(m.updated_at * 1000) }) : '';
+      const avatar = m.avatar ? `<img class="artist-home-avatar" src="${esc(m.avatar)}" alt="" referrerpolicy="no-referrer" loading="lazy" onerror="this.remove()">` : '';
+      let content = '';
+      if (m.loading) {
+        content = `<div class="modal-empty">${T('正在汇总近期资讯与作品…')}</div>`;
+      } else if (m.error) {
+        content = `<div class="modal-empty err">${esc(m.error)}</div>`;
+      } else {
+        const moreUrl = 'https://news.so.com/ns?q=' + encodeURIComponent(m.artist || m.name || '') + '&rank=pdate';
+        const newsRows = news.map((n) => {
+          const meta = [n.source, n.time].filter(Boolean).map((x) => esc(x)).join(' · ');
+          return `<button class="artist-news-item" data-act="modal-open-url" data-url="${esc(n.url)}" title="${esc(n.url)}">
+            <div class="artist-news-title">${esc(n.title)}</div>
+            ${meta ? `<div class="artist-news-meta">${meta}</div>` : ''}
+            ${n.summary ? `<div class="artist-news-summary">${esc(n.summary)}</div>` : ''}
+          </button>`;
+        }).join('');
+        const newsHtml = newsRows
+          ? `<div class="artist-news-list">${newsRows}</div>`
+          : `<div class="modal-empty">${T('暂未找到近期相关资讯')}</div>`;
+        const releaseRows = releases.map((r) => {
+          const meta = [r.date, r.tracks ? T('{n} 首', { n: r.tracks }) : ''].filter(Boolean).join(' · ');
+          const cover = r.cover
+            ? `<span class="artist-release-cover"><img src="${esc(r.cover)}" alt="" referrerpolicy="no-referrer" loading="lazy" onerror="this.remove()"></span>`
+            : `<span class="artist-release-cover ph">♪</span>`;
+          return `<button class="artist-release-item" data-act="modal-open-url" data-url="${esc(r.url)}" title="${esc(r.url)}">
+            ${cover}<span class="artist-release-meta"><span class="artist-release-title">${esc(r.title)}</span><span class="artist-release-sub">${esc(meta)}</span></span>
+          </button>`;
+        }).join('');
+        const releaseHtml = releaseRows
+          ? `<div class="artist-release-list">${releaseRows}</div>`
+          : `<div class="modal-empty">${T('暂未找到近期作品')}</div>`;
+        content = `
+          ${m.partial ? `<div class="artist-act-warn">${T('部分来源暂时不可用，内容可能不完整，稍后可点击刷新重试。')}</div>` : ''}
+          <div class="artist-act-sec">
+            <div class="artist-act-sec-head"><span>${T('近期资讯')}</span><button class="artist-act-more" data-act="modal-open-url" data-url="${esc(moreUrl)}">${T('查看全部')} ↗</button></div>
+            ${newsHtml}
+          </div>
+          <div class="artist-act-sec">
+            <div class="artist-act-sec-head"><span>${T('近期作品')}</span><span class="artist-act-hint">${T('来自网易云音乐')}</span></div>
+            ${releaseHtml}
+          </div>`;
+      }
+      body = `<div class="artist-home-head">${avatar}<div class="artist-home-meta"><div class="artist-home-name">${esc(m.artist || m.name || '')}</div><div class="artist-home-tip">${T('收录近期全网资讯与新作品，点击条目在系统浏览器中查看原文。')}${updated}</div></div></div>${content}`;
+      foot = `<button class="btn ghost" data-act="artist-activity-refresh"${m.loading || m.refreshing ? ' disabled' : ''}>${m.refreshing ? T('刷新中…') : T('刷新')}</button><button class="btn ghost" data-act="modal-cancel">${T('关闭')}</button>`;
     } else if (m.type === 'help') {
       const h = S.about.help;
       if (S.about.helpLoading && !h) {
@@ -3915,7 +4013,7 @@
       foot = `<button class="btn ghost" data-act="modal-cancel">${T('关闭')}</button>`;
     }
     root.innerHTML = `<div class="modal-mask" data-act="modal-cancel"></div>
-      <div class="modal${m.type === 'help' ? ' modal-wide' : ''}" role="dialog">
+      <div class="modal${m.type === 'help' ? ' modal-wide' : ''}${m.type === 'artist-activity' ? ' modal-artist-activity' : ''}" role="dialog">
         <div class="modal-head"><div class="modal-title">${esc(T(m.title || ''))}</div><button class="icon-btn" data-act="modal-cancel" title="${T('关闭')}">${ICON.close}</button></div>
         <div class="modal-body">${body}</div>
         <div class="modal-foot">${foot}</div>
@@ -4006,6 +4104,7 @@
       else if (act === 'modal-pick' && m && m.type === 'add-to-list') addTrackToList(el.dataset.key, m.trackKey);
       else if (act === 'modal-open-url') openExternalUrl(el.dataset.url);
       else if (act === 'artist-bind-confirm') bindArtistHomepage();
+      else if (act === 'artist-activity-refresh') refreshArtistActivity();
     });
     root.addEventListener('input', (e) => {
       if (S.modal && e.target.id === 'modal-input') S.modal.name = e.target.value;
@@ -4054,6 +4153,7 @@
     if (cur && String(cur.artist || '').trim()) {
       items.push({ sep: true });
       items.push({ mact: 'menu-artist', label: T('歌手主页') });
+      items.push({ mact: 'menu-artist-activity', label: T('作者动态') });
     }
     if (ctx === 'list') {
       items.push({ sep: true });
@@ -4080,6 +4180,7 @@
     }
     if (String(artist || '').trim()) {
       items.push({ mact: 'menu-now-artist', label: T('歌手主页') });
+      items.push({ mact: 'menu-now-activity', label: T('作者动态') });
     }
     S.menu = { ctx: 'now', node, title, artist };
     fillCtxMenu(items);
@@ -4111,6 +4212,12 @@
       openArtistHomepage(track.artist);
     } else if (act === 'menu-now-artist') {
       openArtistHomepage(m.artist);
+    } else if (act === 'menu-artist-activity') {
+      const track = ctxTracks(m.ctx).find((t) => t.key === m.key);
+      if (!track || !String(track.artist || '').trim()) { toast(T('歌曲没有歌手信息')); return; }
+      openArtistActivity(track.artist);
+    } else if (act === 'menu-now-activity') {
+      openArtistActivity(m.artist);
     } else if (act === 'menu-add-list') {
       openAddToListModal(m.key);
     } else if (act === 'menu-remove-list') {
