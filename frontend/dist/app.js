@@ -413,6 +413,92 @@
     }, 3400);
   }
 
+  // 仅允许 http/https 外链；Wails 壳内用系统默认浏览器打开，浏览器模式新开标签页。
+  function openExternalUrl(raw) {
+    let u;
+    try { u = new URL(String(raw || '').trim()); } catch (_) { u = null; }
+    if (!u || (u.protocol !== 'http:' && u.protocol !== 'https:')) {
+      toast(T('请输入 http:// 或 https:// 开头的主页链接'));
+      return false;
+    }
+    const rt = window.runtime;
+    if (rt && typeof rt.BrowserOpenURL === 'function') {
+      try { rt.BrowserOpenURL(u.href); return true; } catch (_) { /* 回退浏览器打开 */ }
+    }
+    try { window.open(u.href, '_blank', 'noopener'); } catch (_) { /* ignore */ }
+    return true;
+  }
+
+  function artistLinkLabel(l) {
+    const kind = l && l.kind;
+    if (kind === 'homepage') return T('官方网站');
+    if (kind === 'blog') return T('博客');
+    if (kind === 'bandcamp') return 'Bandcamp';
+    if (kind === 'netease') return T('网易云音乐歌手页');
+    if (kind === 'custom') return (l && l.label) || T('我的绑定');
+    if (kind === 'social' || kind === 'video') return T((l && l.label) || (kind === 'social' ? '社交主页' : '视频频道'));
+    return T((l && l.label) || '主页');
+  }
+
+  function artistLinkHost(raw) {
+    try {
+      const u = new URL(String(raw || ''));
+      return u.hostname.replace(/^www\./i, '');
+    } catch (_) { return ''; }
+  }
+
+  async function openArtistHomepage(rawArtist) {
+    const artist = String(rawArtist || '').trim();
+    if (!artist) { toast(T('歌曲没有歌手信息')); return; }
+    const reqName = artist;
+    openModal({ type: 'artist-links', title: '歌手主页', name: reqName, artist: reqName, loading: true, links: [], avatar: '', bindUrl: '' });
+    try {
+      const r = await api('GET', '/api/artist/links?name=' + encodeURIComponent(reqName));
+      if (!S.modal || S.modal.type !== 'artist-links' || S.modal.name !== reqName) return;
+      S.modal.loading = false;
+      S.modal.links = r.links || [];
+      S.modal.avatar = r.avatar || '';
+      S.modal.artist = r.artist || reqName;
+      S.modal.error = '';
+      renderModal();
+    } catch (e) {
+      if (!S.modal || S.modal.type !== 'artist-links' || S.modal.name !== reqName) return;
+      S.modal.loading = false;
+      S.modal.links = [];
+      S.modal.error = e.message || '';
+      renderModal();
+    }
+  }
+
+  async function bindArtistHomepage() {
+    const m = S.modal;
+    if (!m || m.type !== 'artist-links' || m.loading) return;
+    const input = document.querySelector('#modal-root #artist-bind-input');
+    const raw = (input ? input.value : (m.bindUrl || '')).trim();
+    if (!raw) { toast(T('请输入 http:// 或 https:// 开头的主页链接')); return; }
+    let u;
+    try { u = new URL(raw); } catch (_) { u = null; }
+    if (!u || (u.protocol !== 'http:' && u.protocol !== 'https:')) {
+      toast(T('请输入 http:// 或 https:// 开头的主页链接'));
+      return;
+    }
+    const btn = document.querySelector('#modal-root [data-act="artist-bind-confirm"]');
+    if (btn) btn.disabled = true;
+    try {
+      const r = await api('POST', '/api/artist/links', { name: m.artist || m.name, url: u.href });
+      if (S.modal !== m) return;
+      m.links = r.links || [];
+      m.avatar = r.avatar || m.avatar || '';
+      m.bindUrl = '';
+      m.error = '';
+      renderModal();
+      toast(T('已绑定歌手主页'));
+    } catch (e) {
+      if (btn) btn.disabled = false;
+      toast(e.message);
+    }
+  }
+
   async function copyText(text) {
     if (!text) return;
     try {
@@ -3788,6 +3874,27 @@
         </div>
       </div>`;
       foot = `<button class="btn ghost" data-act="modal-cancel">${T('暂不安装')}</button><button class="btn primary" data-act="modal-confirm">${T('立即安装')}</button>`;
+    } else if (m.type === 'artist-links') {
+      const links = m.links || [];
+      const rows = links.map((l) => {
+        const host = artistLinkHost(l.url);
+        return `<button class="modal-item artist-link-item" data-act="modal-open-url" data-url="${esc(l.url)}" title="${esc(l.url)}"><span class="mi-name">${esc(artistLinkLabel(l))}</span><span class="mi-sub">${esc(host || '')}</span></button>`;
+      }).join('');
+      let content = '';
+      if (m.loading) {
+        content = `<div class="modal-empty">${T('正在查找歌手主页…')}</div>`;
+      } else if (m.error) {
+        content = `<div class="modal-empty err">${esc(m.error)}</div>`;
+      } else if (rows) {
+        content = `<div class="modal-list">${rows}</div>`;
+      } else {
+        content = `<div class="modal-empty">${T('暂未找到这位歌手的公开主页')}</div>`;
+      }
+      const avatar = m.avatar ? `<img class="artist-home-avatar" src="${esc(m.avatar)}" alt="" referrerpolicy="no-referrer" loading="lazy" onerror="this.remove()">` : '';
+      body = `<div class="artist-home-head">${avatar}<div class="artist-home-meta"><div class="artist-home-name">${esc(m.artist || m.name || '')}</div><div class="artist-home-tip">${T('会在系统浏览器中打开。手动绑定的主页保存在本机。')}</div></div></div>
+        ${content}
+        ${m.loading ? '' : `<div class="field artist-bind-field"><label>${T('绑定歌手主页（博客 / 微博 / B站 / 官网等）')}</label><div class="row"><input id="artist-bind-input" maxlength="600" placeholder="https://..." value="${esc(m.bindUrl || '')}" autocomplete="off"><button class="btn primary" data-act="artist-bind-confirm">${T('绑定')}</button></div></div>`}`;
+      foot = `<button class="btn ghost" data-act="modal-cancel">${T('关闭')}</button>`;
     } else if (m.type === 'help') {
       const h = S.about.help;
       if (S.about.helpLoading && !h) {
@@ -3889,12 +3996,17 @@
       }
       else if (act === 'modal-confirm') modalConfirm();
       else if (act === 'modal-pick' && m && m.type === 'add-to-list') addTrackToList(el.dataset.key, m.trackKey);
+      else if (act === 'modal-open-url') openExternalUrl(el.dataset.url);
+      else if (act === 'artist-bind-confirm') bindArtistHomepage();
     });
     root.addEventListener('input', (e) => {
       if (S.modal && e.target.id === 'modal-input') S.modal.name = e.target.value;
+      else if (S.modal && e.target.id === 'artist-bind-input') S.modal.bindUrl = e.target.value;
     });
     root.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && (e.target.id === 'modal-input' || e.target.id === 'modal-name-input')) { e.preventDefault(); modalConfirm(); }
+      if (e.key !== 'Enter') return;
+      if (e.target.id === 'artist-bind-input') { e.preventDefault(); bindArtistHomepage(); }
+      else if (e.target.id === 'modal-input' || e.target.id === 'modal-name-input') { e.preventDefault(); modalConfirm(); }
     });
     document.addEventListener('keydown', (e) => {
       if (document.querySelector('#modal-root .dd.open')) { closeAllDropdowns(); return; }
@@ -3930,6 +4042,11 @@
       { mact: 'menu-play', label: T('播放') },
       { mact: 'menu-add-list', label: T('添加到列表') },
     ];
+    const cur = ctxTracks(ctx).find((t) => t.key === key);
+    if (cur && String(cur.artist || '').trim()) {
+      items.push({ sep: true });
+      items.push({ mact: 'menu-artist', label: T('歌手主页') });
+    }
     if (ctx === 'list') {
       items.push({ sep: true });
       items.push({ mact: 'menu-remove-list', label: T('移出歌单') });
@@ -3952,6 +4069,9 @@
     if (title) {
       items.push({ sep: true });
       items.push({ mact: 'menu-now-play', label: T('播放这首歌') });
+    }
+    if (String(artist || '').trim()) {
+      items.push({ mact: 'menu-now-artist', label: T('歌手主页') });
     }
     S.menu = { ctx: 'now', node, title, artist };
     fillCtxMenu(items);
@@ -3977,6 +4097,12 @@
       openNodeShared(m.node);
     } else if (act === 'menu-now-play') {
       playNowPlaying({ title: m.title, artist: m.artist });
+    } else if (act === 'menu-artist') {
+      const track = ctxTracks(m.ctx).find((t) => t.key === m.key);
+      if (!track || !String(track.artist || '').trim()) { toast(T('歌曲没有歌手信息')); return; }
+      openArtistHomepage(track.artist);
+    } else if (act === 'menu-now-artist') {
+      openArtistHomepage(m.artist);
     } else if (act === 'menu-add-list') {
       openAddToListModal(m.key);
     } else if (act === 'menu-remove-list') {

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"musicnet/internal/artist"
 	"musicnet/internal/cache"
 	"musicnet/internal/config"
 	"musicnet/internal/library"
@@ -71,7 +72,7 @@ type App struct {
 // Start 初始化数据目录、曲库、缓存、Yao 节点与 HTTP 服务。
 func Start(o Options) (*App, error) {
 	if o.Version == "" {
-		o.Version = "0.1.65"
+		o.Version = "0.1.66"
 	}
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
@@ -134,6 +135,10 @@ func Start(o Options) (*App, error) {
 	}
 
 	src := source.New(st.GDAPI)
+	artistSvc, err := artist.Open(o.DataDir, o.Logf)
+	if err != nil {
+		return nil, fmt.Errorf("初始化歌手主页缓存失败: %w", err)
+	}
 
 	var p2pSvc *p2p.Service
 	if !o.NoP2P {
@@ -180,6 +185,7 @@ func Start(o Options) (*App, error) {
 		Lib:             lib,
 		Cache:           cacheStore,
 		Src:             src,
+		Artists:         artistSvc,
 		P2P:             p2pSvc,
 		Settings:        settings,
 		DefaultCacheDir: defaultShareDir,

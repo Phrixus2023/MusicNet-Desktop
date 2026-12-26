@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"musicnet/docs"
+	"musicnet/internal/artist"
 	"musicnet/internal/cache"
 	"musicnet/internal/config"
 	"musicnet/internal/library"
@@ -35,6 +36,7 @@ type Deps struct {
 	Lib             *library.Library
 	Cache           *cache.Store
 	Src             *source.Manager
+	Artists         *artist.Service
 	P2P             *p2p.Service // 可能为 nil（关闭 P2P）
 	Settings        *config.Store
 	DefaultCacheDir string // 默认缓存目录（<数据目录>/share）
@@ -84,6 +86,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/album", s.handleAlbum)
 	s.mux.HandleFunc("GET /api/lyric", s.handleLyric)
 	s.mux.HandleFunc("GET /api/comments", s.handleComments)
+	s.mux.HandleFunc("GET /api/artist/links", s.handleArtistLinks)
+	s.mux.HandleFunc("POST /api/artist/links", s.handleArtistLinkBind)
 	s.mux.HandleFunc("GET /api/radio/stations", s.handleRadioStations)
 	s.mux.HandleFunc("GET /api/radio/stream/{id}", s.handleRadioStream)
 	s.mux.HandleFunc("GET /api/radio/hls/{id}/index.m3u8", s.handleRadioHLSManifest)
