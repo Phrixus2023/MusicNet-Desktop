@@ -1193,19 +1193,36 @@
     return String(name || '').trim().toLowerCase();
   }
 
+  function feedArtistContentSig(a) {
+    const pick = (arr, keys) => (Array.isArray(arr) ? arr : []).map((it) => keys.map((k) => (it && it[k] != null ? it[k] : '')));
+    return JSON.stringify([
+      pick(a && a.news, ['title', 'url', 'source', 'time', 'summary']),
+      pick(a && a.releases, ['title', 'url', 'cover', 'date', 'tracks']),
+    ]);
+  }
+
   function mergeFeedArtists(list) {
-    if (!Array.isArray(list) || !list.length) return;
+    if (!Array.isArray(list) || !list.length) return false;
     const F = S.feed;
     if (!F.data) F.data = { artists: [], total_artists: 0, total_news: 0, total_releases: 0, updated_at: 0, partial: false, refreshed_at: 0 };
     if (!Array.isArray(F.data.artists)) F.data.artists = [];
     const arr = F.data.artists;
+    let changed = false;
     for (const item of list) {
       if (!item) continue;
       const key = feedRowKey(item.name);
       const idx = arr.findIndex((a) => feedRowKey(a && a.name) === key);
-      if (idx >= 0) arr[idx] = item;
-      else arr.push(item);
+      if (idx >= 0) {
+        // 内容没有新增/变化就跳过，避免前端做无意义的刷新。
+        if (feedArtistContentSig(arr[idx]) === feedArtistContentSig(item)) continue;
+        arr[idx] = item;
+        changed = true;
+      } else {
+        arr.push(item);
+        changed = true;
+      }
     }
+    if (!changed) return false;
     let news = 0, releases = 0, maxUpdated = 0, partial = false;
     for (const a of arr) {
       news += Array.isArray(a.news) ? a.news.length : 0;
@@ -1218,6 +1235,7 @@
     F.data.total_releases = releases;
     F.data.updated_at = maxUpdated;
     F.data.partial = partial;
+    return true;
   }
 
   function scheduleFeedWarmPoll() {
@@ -1507,15 +1525,15 @@
       if (!ev || !ev.type) return;
       if (ev.type === 'snapshot' && ev.snapshot) applySnapshot(ev.snapshot);
       else if (ev.type === 'artists' && Array.isArray(ev.artists)) {
-        mergeFeedArtists(ev.artists);
-        if (typeof ev.peers_shared === 'number') F.data.peers_shared = ev.peers_shared;
-        scheduleRender();
+        const prevPeers = F.data ? F.data.peers_shared : 0;
+        const contentChanged = mergeFeedArtists(ev.artists);
+        if (typeof ev.peers_shared === 'number' && F.data) F.data.peers_shared = ev.peers_shared;
+        const peersChanged = F.data && prevPeers !== F.data.peers_shared;
+        if (contentChanged || peersChanged) scheduleRender();
       } else if (ev.type === 'artist' && ev.artist) {
-        mergeFeedArtists([ev.artist]);
-        scheduleRender();
+        if (mergeFeedArtists([ev.artist])) scheduleRender();
       } else if (ev.type === 'done') {
         applyDone(ev);
-        scheduleRender();
       }
     };
     try {

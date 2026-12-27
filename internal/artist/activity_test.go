@@ -492,3 +492,36 @@ func TestRemoteActivityMergeAndCachedSnapshot(t *testing.T) {
 		t.Fatal("re-importing identical remote data should not report changes")
 	}
 }
+
+func TestSameActivityContentIgnoresMeta(t *testing.T) {
+	a := Activity{
+		Name:      "周杰伦",
+		Avatar:    "https://example.com/a.jpg",
+		News:      []ActivityItem{{Title: "新闻", URL: "https://example.com/n", Source: "来源", Time: "1小时前"}},
+		Releases:  []ReleaseItem{{Title: "新歌", URL: "https://example.com/r", Date: "2026-01-01", Tracks: 1}},
+		UpdatedAt: 100,
+		Partial:   true,
+	}
+	b := Activity{
+		Name:      "周杰伦",
+		Avatar:    "",
+		News:      []ActivityItem{{Title: "新闻", URL: "https://example.com/n", Source: "来源", Time: "1小时前"}},
+		Releases:  []ReleaseItem{{Title: "新歌", URL: "https://example.com/r", Date: "2026-01-01", Tracks: 1}},
+		UpdatedAt: 200,
+		Partial:   false,
+	}
+	if !SameActivityContent(a, b) {
+		t.Fatal("same news/releases should be treated as unchanged")
+	}
+	c := b
+	c.News = append([]ActivityItem(nil), b.News...)
+	c.News[0].Title = "有更新的新闻"
+	if SameActivityContent(a, c) {
+		t.Fatal("changed news content should be detected")
+	}
+	d := Activity{}
+	e := Activity{News: []ActivityItem{}, Releases: []ReleaseItem{}}
+	if !SameActivityContent(d, e) {
+		t.Fatal("nil and empty slices should be equivalent")
+	}
+}

@@ -69,6 +69,26 @@ func ActivityNameKey(name string) string {
 	return normName(foldName(CleanName(name)))
 }
 
+// SameActivityContent 判断两份动态的内容是否一致：只比较资讯与作品条目，
+// 忽略 UpdatedAt / Partial / 头像等元信息，供后台抓取后判断是否有新信息需要推送给前端。
+func SameActivityContent(a, b Activity) bool {
+	an, bn := a.News, b.News
+	if an == nil {
+		an = []ActivityItem{}
+	}
+	if bn == nil {
+		bn = []ActivityItem{}
+	}
+	ar, br := a.Releases, b.Releases
+	if ar == nil {
+		ar = []ReleaseItem{}
+	}
+	if br == nil {
+		br = []ReleaseItem{}
+	}
+	return reflect.DeepEqual(an, bn) && reflect.DeepEqual(ar, br)
+}
+
 // mergeActivityData 合并同一歌手来自不同节点/时间的动态：资讯按链接或标题去重，作品按链接或标题+日期去重，
 // 以更新时间较新的一份为主，较旧的一份用于补齐（最多 20 条资讯 / 12 张作品）。
 func mergeActivityData(a, b Activity) Activity {

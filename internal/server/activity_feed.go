@@ -261,6 +261,15 @@ func (s *Server) handleActivityFeedStream(w http.ResponseWriter, r *http.Request
 	if !send(feedStreamEvent{Type: "snapshot", Snapshot: &initial}) {
 		return
 	}
+	// sentByKey 记录已经推送给前端的每位歌手动态内容；后台抓取/远端合并后只推送内容确实有变化的歌手。
+	sentByKey := make(map[string]feedArtistActivity, len(initial.Artists))
+	setSent := func(resp activityFeedResponse) {
+		sentByKey = make(map[string]feedArtistActivity, len(resp.Artists))
+		for _, a := range resp.Artists {
+			sentByKey[artist.ActivityNameKey(a.Name)] = a
+		}
+	}
+	setSent(initial)
 
 	s.feedBuildMu.Lock()
 	defer s.feedBuildMu.Unlock()
@@ -295,12 +304,23 @@ func (s *Server) handleActivityFeedStream(w http.ResponseWriter, r *http.Request
 		if !send(feedStreamEvent{Type: "snapshot", Snapshot: &lockedSnap}) {
 			return
 		}
-		_ = lockedSnap
+		setSent(lockedSnap)
 	}
 	if len(inputs) == 0 {
 		base.RefreshedAt = time.Now().Unix()
 		sendDone(base)
 		return
+	}
+
+	sameAsSent := func(entry feedArtistActivity) bool {
+		prev, ok := sentByKey[artist.ActivityNameKey(entry.Name)]
+		if !ok {
+			return false
+		}
+		return artist.SameActivityContent(
+			artist.Activity{News: prev.News, Releases: prev.Releases},
+			artist.Activity{News: entry.News, Releases: entry.Releases},
+		)
 	}
 
 	remoteChanged := false
@@ -324,18 +344,25 @@ func (s *Server) handleActivityFeedStream(w http.ResponseWriter, r *http.Request
 			for _, a := range updatedActs {
 				updatedByKey[artist.ActivityNameKey(a.Name)] = a
 			}
-			changed := make([]feedArtistActivity, 0, len(remoteKeys))
+			changedEntries := make([]feedArtistActivity, 0, len(remoteKeys))
 			for _, in := range inputs {
 				key := artist.ActivityNameKey(in.Name)
 				if !remoteKeys[key] {
 					continue
 				}
-				if a, ok := updatedByKey[key]; ok {
-					changed = append(changed, feedEntryFor(in, a))
+				a, ok := updatedByKey[key]
+				if !ok {
+					continue
 				}
+				entry := feedEntryFor(in, a)
+				if sameAsSent(entry) {
+					continue
+				}
+				changedEntries = append(changedEntries, entry)
+				sentByKey[key] = entry
 			}
-			if len(changed) > 0 {
-				if !send(feedStreamEvent{Type: "artists", Artists: changed, PeersShared: batch.Peers}) {
+			if len(changedEntries) > 0 {
+				if !send(feedStreamEvent{Type: "artists", Artists: changedEntries, PeersShared: batch.Peers}) {
 					return
 				}
 			}
@@ -356,6 +383,11 @@ func (s *Server) handleActivityFeedStream(w http.ResponseWriter, r *http.Request
 				in = feedArtistCount{Name: name}
 			}
 			entry := feedEntryFor(in, a)
+			// 后台已经对比过：资讯与作品内容没变化就不推送，避免前端做无效刷新。
+			if sameAsSent(entry) {
+				return
+			}
+			sentByKey[artist.ActivityNameKey(entry.Name)] = entry
 			if !send(feedStreamEvent{Type: "artist", Artist: &entry}) {
 				cancel()
 			}
