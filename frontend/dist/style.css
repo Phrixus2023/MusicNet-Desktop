@@ -560,7 +560,6 @@ body[data-skin="smooth"] .artist-release-item:hover { background: rgba(255, 255,
 .feed-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
 .feed-stats { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--sub); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .feed-updated { color: var(--dim); }
-.feed-warn { margin-bottom: 14px; }
 .feed-sec { margin-bottom: 24px; }
 .feed-list { display: flex; flex-direction: column; gap: 8px; }
 .feed-item { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg2); min-width: 0; }
@@ -2011,6 +2010,13 @@ body[data-skin="light"] #app {
   body[data-skin="light"] #app { animation: none; }
 }
 
-/* 最大化 / 全屏时由 DWM 保持直角，无需页面额外裁切 */
+/* 透明合成壳：页面根容器自绘 24px 抗锯齿圆角，圆角外由窗口透明透出桌面；
+   经典深色保持直角（#app 无圆角、body 不透明背景）。 */
+body.desktop[data-skin="smooth"] #app,
+body.desktop[data-skin="light"] #app {
+  border-radius: 24px;
+}
+
+/* 最大化 / 全屏时保持直角，避免屏幕边缘露出圆角 */
 body.win-maximized[data-skin="smooth"] #app,
 body.win-maximized[data-skin="light"] #app { border-radius: 0; }

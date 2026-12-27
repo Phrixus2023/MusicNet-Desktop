@@ -101,6 +101,9 @@ func runDesktop(app *core.App) error {
 		},
 		Bind: []interface{}{bridge},
 		Windows: &wailsWindows.Options{
+			// 透明合成窗口壳：WebView2 CompositionController + DirectComposition，
+			// 由页面自绘 24px 抗锯齿圆角，圆角外侧真正透明。
+			CompositionShell: true,
 			Messages: &wailsWindows.Messages{
 				InstallationRequired: "MusicNet 需要 Microsoft Edge WebView2 Runtime 才能显示界面。\n\n是否现在自动下载并安装？（需要联网）",
 				UpdateRequired:       "MusicNet 需要更新 Microsoft Edge WebView2 Runtime 才能正常显示界面。\n\n是否现在自动更新？（需要联网）",

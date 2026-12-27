@@ -40,6 +40,11 @@ type windowCornerState struct {
 
 var winCorner windowCornerState
 
+// 主线已切换到 WebView2 CompositionController 透明合成壳：
+// 外沿圆角由页面 CSS（#app 24px）负责，系统级 SetWindowRgn / DWM 圆角不再参与，
+// 否则硬裁剪或 DWM 原生圆角会覆盖页面的抗锯齿圆角与透明像素。
+const compositionShellEnabled = true
+
 func setWindowCornerRadius(radius int) {
 	if radius < 0 {
 		radius = 0
@@ -52,7 +57,10 @@ func setWindowCornerRadius(radius int) {
 	started := winCorner.started
 	winCorner.started = true
 	winCorner.mu.Unlock()
-	log.Printf("[window] 请求窗口圆角: %dpx", radius)
+	log.Printf("[window] 记录期望圆角: %dpx（由透明合成壳 CSS 圆角接管）", radius)
+	if compositionShellEnabled {
+		return
+	}
 	if !started {
 		go windowCornerLoop()
 		return
@@ -83,6 +91,9 @@ func findOwnMainWindow() uintptr {
 }
 
 func applyWindowCornerOnce(force bool) {
+	if compositionShellEnabled {
+		return
+	}
 	radius := currentCornerRadius()
 	winCorner.mu.Lock()
 	hwnd := winCorner.hwnd
@@ -195,6 +206,9 @@ func toggleMaximiseWindow() {
 		cmd = 9 // SW_RESTORE
 	}
 	procWinShowWindow.Call(hwnd, cmd)
+	if compositionShellEnabled {
+		return
+	}
 	go func() {
 		time.Sleep(360 * time.Millisecond)
 		applyWindowCornerOnce(true)

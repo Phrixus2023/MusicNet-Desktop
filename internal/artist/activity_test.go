@@ -45,26 +45,37 @@ func TestParse360NewsHTML(t *testing.T) {
 	}
 }
 
-func TestParseBaiduNewsHTML(t *testing.T) {
+func TestParseToutiaoNewsHTML(t *testing.T) {
 	page := `<html><body>
-<!--s-data:{"title":"<em>周杰伦</em>晒与昆凌合照","titleUrl":"https://example.com/b/1","summary":"摘要 &quot;测试&quot; <em>周杰伦</em>","dispTime":"前天13:39","sourceName":"金融界"}-->
-<!--s-data:{"title":"非新闻","titleUrl":"javascript:alert(1)"}-->
+<script data-druid-card-data-id="a" type="application/json">{"data":{"template_key":"SearchBar"}}</script>
+<script data-druid-card-data-id="b" type="application/json">{"data":{"template_key":"undefined-default","title":"<em>周杰伦</em> 新专辑消息","abstract":"摘要 &amp; 详情","media_name":"观察者网","datetime":"2026-12-27 09:30:00","article_url":"https://example.com/tt/1"}}</script>
+<script data-druid-card-data-id="c" type="application/json">{"data":{"template_key":"undefined-default","title":"周杰伦 无时间百科","abstract":"无日期","group_id":123}}</script>
+<script data-druid-card-data-id="d" type="application/json">{"data":{"template_key":"undefined-self_video","title":"周杰伦 视频动态","source":"头条视频","publish_time":1798291800,"seo_url":"/group/456/","group_id":456}}</script>
+<script data-for="ala-data" data-p="0" data-id="undefined-default-0"> window.T && (T.qf || T.flow).call(T,{ data: {"title":"<em>周杰伦</em> 移动资讯","source":"环球网","publish_time":1798291800,"article_url":"https://article.zlink.toutiao.com/x?h5_url=https%3A%2F%2Fexample.com%2Fm%2F1&amp;a=1"}}); </script>
 </body></html>`
-	items, err := parseBaiduNewsHTML(page)
+	items, err := parseToutiaoNewsHTML(page)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 1 {
+	if len(items) != 3 {
 		t.Fatalf("got %d items: %+v", len(items), items)
 	}
 	it := items[0]
-	if it.Title != "周杰伦晒与昆凌合照" || it.Summary != `摘要 "测试" 周杰伦` || it.Source != "金融界" || it.Time != "前天13:39" || it.URL != "https://example.com/b/1" {
-		t.Fatalf("unexpected item: %+v", it)
+	if it.Title != "周杰伦 新专辑消息" || it.Summary != "摘要 & 详情" || it.Source != "观察者网" || it.Time != "2026-12-27 09:30:00" || it.URL != "https://example.com/tt/1" {
+		t.Fatalf("unexpected first item: %+v", it)
+	}
+	second := items[1]
+	if second.Source != "头条视频" || second.URL != "https://www.toutiao.com/group/456/" || !strings.HasPrefix(second.Time, "2026-12-26") {
+		t.Fatalf("unexpected second item: %+v", second)
+	}
+	mobile := items[2]
+	if mobile.Title != "周杰伦 移动资讯" || mobile.Source != "环球网" || mobile.URL != "https://example.com/m/1" {
+		t.Fatalf("unexpected mobile item: %+v", mobile)
 	}
 
-	captcha := `<html><title>安全验证码-独立验证</title><body>请完成验证</body></html>`
-	if _, err := parseBaiduNewsHTML(captcha); err == nil {
-		t.Fatal("expected captcha error")
+	verify := `<html><body><script>window.isCheating=1</script><div>{"challenge_code":1366}</div></body></html>`
+	if _, err := parseToutiaoNewsHTML(verify); err == nil {
+		t.Fatal("expected verification error")
 	}
 }
 
@@ -115,8 +126,8 @@ func TestActivitySourcesCacheAndPersist(t *testing.T) {
 	now := time.Date(2026, 12, 27, 1, 0, 0, 0, time.Local)
 	s.now = func() time.Time { return now }
 	s.newsBase = srv.URL + "/ns"
+	s.toutiaoNewsBase = ""
 	s.neBase = srv.URL
-	s.baiduNewsBase = srv.URL + "/baidu"
 	s.eventBase = ""
 	s.client = srv.Client()
 
@@ -162,16 +173,17 @@ func TestActivitySourcesCacheAndPersist(t *testing.T) {
 	}
 }
 
-func TestActivityFallsBackToBaiduAndPartial(t *testing.T) {
-	const baiduPage = `<html><body><!--s-data:{"title":"<em>周杰伦</em> 百度资讯","titleUrl":"https://example.com/b/1","summary":"百度摘要","dispTime":"昨天12:15","sourceName":"北晚在线"}--></body></html>`
-	var baiduCalls int32
+func TestActivityFallsBackTo360AndPartial(t *testing.T) {
+	const newsPage = `<html><body><ul><li class="res-list" data-url="https://example.com/n/1"><a href="https://example.com/n/1"><h3 class="g-title"><em>周杰伦</em> 360资讯</h3><p class="summary">360摘要</p><cite class="sitename">北晚在线</cite><span class="time">昨天12:15</span></a></li></ul></body></html>`
+	var toutiaoCalls, newsCalls int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/tt", "/tt/":
+			atomic.AddInt32(&toutiaoCalls, 1)
+			http.Error(w, "verify", http.StatusForbidden)
 		case "/ns":
-			http.Error(w, "boom", http.StatusInternalServerError)
-		case "/baidu":
-			atomic.AddInt32(&baiduCalls, 1)
-			_, _ = w.Write([]byte(baiduPage))
+			atomic.AddInt32(&newsCalls, 1)
+			_, _ = w.Write([]byte(newsPage))
 		case "/search/get/web":
 			_ = writeTestJSON(w, map[string]any{"result": map[string]any{"artists": []map[string]any{}}})
 		default:
@@ -185,8 +197,8 @@ func TestActivityFallsBackToBaiduAndPartial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.toutiaoNewsBase = srv.URL + "/tt"
 	s.newsBase = srv.URL + "/ns"
-	s.baiduNewsBase = srv.URL + "/baidu"
 	s.neBase = srv.URL
 	s.eventBase = ""
 	s.client = srv.Client()
@@ -195,11 +207,58 @@ func TestActivityFallsBackToBaiduAndPartial(t *testing.T) {
 	if act.Partial {
 		t.Fatalf("expected no partial when fallback succeeds and netease succeeds empty: %+v", act)
 	}
-	if len(act.News) != 1 || act.News[0].Title != "周杰伦 百度资讯" || act.News[0].Source != "北晚在线" {
+	if len(act.News) != 1 || act.News[0].Title != "周杰伦 360资讯" || act.News[0].Source != "北晚在线" {
 		t.Fatalf("unexpected fallback news: %+v", act.News)
 	}
-	if len(act.Releases) != 0 || baiduCalls != 1 {
-		t.Fatalf("releases=%d baiduCalls=%d", len(act.Releases), baiduCalls)
+	if len(act.Releases) != 0 || toutiaoCalls != 1 || newsCalls != 1 {
+		t.Fatalf("releases=%d toutiaoCalls=%d newsCalls=%d", len(act.Releases), toutiaoCalls, newsCalls)
+	}
+}
+
+func TestToutiaoVerifyCooldownFallsBackTo360(t *testing.T) {
+	var toutiaoCalls, newsCalls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/tt", "/tt/":
+			atomic.AddInt32(&toutiaoCalls, 1)
+			_, _ = w.Write([]byte(`<html><body><script>window.isCheating=1</script>{"challenge_code":1366}</body></html>`))
+		case "/ns":
+			atomic.AddInt32(&newsCalls, 1)
+			q := r.URL.Query().Get("q")
+			_, _ = w.Write([]byte(`<html><body><ul><li class="res-list" data-url="https://example.com/news/1"><a href="https://example.com/news/1"><h3 class="g-title">` + q + ` 近期动态</h3><cite class="sitename">测试来源</cite><span class="time">1天前</span></a></li></ul></body></html>`))
+		case "/search/get/web":
+			_ = writeTestJSON(w, map[string]any{"result": map[string]any{"artists": []any{}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	s, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 27, 13, 0, 0, 0, newsCST)
+	s.now = func() time.Time { return now }
+	s.toutiaoNewsBase = srv.URL + "/tt"
+	s.newsBase = srv.URL + "/ns"
+	s.neBase = srv.URL
+	s.eventBase = ""
+	s.client = srv.Client()
+
+	if act := s.Activity(context.Background(), "周深", false); len(act.News) == 0 {
+		t.Fatalf("first artist should use 360 fallback: %+v", act)
+	}
+	now = now.Add(time.Minute)
+	if act := s.Activity(context.Background(), "李昊", false); len(act.News) == 0 {
+		t.Fatalf("second artist should use 360 fallback during cooldown: %+v", act)
+	}
+	if toutiaoCalls != 1 || newsCalls != 2 {
+		t.Fatalf("expected toutiao skipped during cooldown: toutiaoCalls=%d newsCalls=%d", toutiaoCalls, newsCalls)
+	}
+	now = now.Add(toutiaoBlockDuration)
+	_ = s.Activity(context.Background(), "叶倩文", false)
+	if toutiaoCalls != 2 {
+		t.Fatalf("expected toutiao retried after cooldown, calls=%d", toutiaoCalls)
 	}
 }
 
@@ -224,7 +283,7 @@ func TestActivitiesConcurrentAndDedupe(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.newsBase = srv.URL + "/ns"
-	s.baiduNewsBase = srv.URL + "/baidu"
+	s.toutiaoNewsBase = ""
 	s.neBase = srv.URL
 	s.eventBase = ""
 	s.client = srv.Client()
@@ -386,7 +445,7 @@ func TestShortNameSearchesWithSingerContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.newsBase = srv.URL + "/ns"
-	s.baiduNewsBase = srv.URL + "/baidu"
+	s.toutiaoNewsBase = ""
 	s.neBase = srv.URL
 	s.eventBase = ""
 	s.client = srv.Client()
@@ -731,7 +790,7 @@ func TestFetchNewsKeepsEventItemsWhenGeneralSourcesFail(t *testing.T) {
 		switch r.URL.Path {
 		case "/ns":
 			http.Error(w, "blocked", http.StatusForbidden)
-		case "/baidu":
+		case "/tt", "/tt/":
 			http.Error(w, "verify", http.StatusForbidden)
 		case "/event/search":
 			_, _ = w.Write([]byte(eventPage))
@@ -746,7 +805,7 @@ func TestFetchNewsKeepsEventItemsWhenGeneralSourcesFail(t *testing.T) {
 	}
 	s.now = func() time.Time { return time.Date(2026, 12, 27, 13, 0, 0, 0, newsCST) }
 	s.newsBase = srv.URL + "/ns"
-	s.baiduNewsBase = srv.URL + "/baidu"
+	s.toutiaoNewsBase = srv.URL + "/tt"
 	s.eventBase = srv.URL + "/event"
 	s.client = srv.Client()
 	items, err := s.fetchNews(context.Background(), "周杰伦")

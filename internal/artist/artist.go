@@ -62,17 +62,20 @@ type Service struct {
 	mbMu   sync.Mutex
 	mbNext time.Time
 
-	mbBase        string
-	neBase        string
-	newsBase      string
-	baiduNewsBase string
-	eventBase     string
+	newsMu              sync.Mutex
+	toutiaoBlockedUntil time.Time
+
+	mbBase          string
+	neBase          string
+	toutiaoNewsBase string
+	newsBase        string
+	eventBase       string
 }
 
 const (
 	defaultMBBase = "https://musicbrainz.org/ws/2"
 	defaultNEBase = "https://music.163.com/api"
-	mbUserAgent   = "MusicNet-Desktop/0.1.88 (https://github.com/Phrixus2023/MusicNet-Desktop)"
+	mbUserAgent   = "MusicNet-Desktop/0.1.90 (https://github.com/Phrixus2023/MusicNet-Desktop)"
 )
 
 // Open 打开（或创建）数据目录下的歌手主页缓存。
@@ -93,8 +96,8 @@ func Open(dataDir string, logf func(format string, args ...any)) (*Service, erro
 		activityPartialTTL: 8 * time.Minute,
 		mbBase:             defaultMBBase,
 		neBase:             defaultNEBase,
+		toutiaoNewsBase:    defaultToutiaoNewsBase,
 		newsBase:           defaultNewsBase,
-		baiduNewsBase:      defaultBaiduNewsBase,
 		eventBase:          defaultEventBase,
 	}
 	if b, err := os.ReadFile(s.path); err == nil && len(b) > 0 {

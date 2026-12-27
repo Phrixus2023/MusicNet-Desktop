@@ -1333,7 +1333,7 @@
       <div class="feed-stats"><span data-feed-stats>${esc(T('{n} 位歌手 · {m} 条资讯 · {k} 张作品', { n: artists.length, m: news.length, k: releases.length }))}</span><span class="feed-updating" data-feed-updating${F.streaming ? '' : ' hidden'}>${F.streaming ? T('正在逐条更新…') : ''}</span><span class="feed-shared" data-feed-shared title="${esc(T('本次汇总合并了其他在线节点缓存的歌手动态'))}"${shared ? '' : ' hidden'}>${shared}</span><span class="feed-updated" data-feed-updated${updated ? '' : ' hidden'}>${updated ? esc(updated) : ''}</span></div>
       <div class="feed-actions"><div class="chips feed-tabs">${tabBtn('all', '全部')}${tabBtn('news', '资讯')}${tabBtn('releases', '作品')}</div>${refreshBtn}</div>
     </div>`;
-    const warn = `${d.warming ? `<div class="feed-warm">${T('正在后台预热动态，稍后会自动更新…')}</div>` : ''}${d.partial ? `<div class="artist-act-warn feed-warn">${T('部分歌手动态暂时获取失败，内容可能不完整，可稍后刷新重试。')}</div>` : ''}`;
+    const warn = d.warming ? `<div class="feed-warm">${T('正在后台预热动态，稍后会自动更新…')}</div>` : '';
     let sections = '';
     if (tab !== 'releases') {
       const shown = news.slice(0, F.newsLimit);
@@ -1470,7 +1470,7 @@
     }
     const warnEl = root.querySelector('[data-feed-warn]');
     if (warnEl) {
-      const warnHtml = `${d.warming ? `<div class="feed-warm">${T('正在后台预热动态，稍后会自动更新…')}</div>` : ''}${d.partial ? `<div class="artist-act-warn feed-warn">${T('部分歌手动态暂时获取失败，内容可能不完整，可稍后刷新重试。')}</div>` : ''}`;
+      const warnHtml = d.warming ? `<div class="feed-warm">${T('正在后台预热动态，稍后会自动更新…')}</div>` : '';
       if (warnEl.__feedWarn !== warnHtml) {
         warnEl.innerHTML = warnHtml;
         warnEl.__feedWarn = warnHtml;

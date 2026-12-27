@@ -50,3 +50,7 @@ require (
 replace yaocore => ../Yao-Core
 
 replace github.com/guohuiyuan/music-lib => ../music-lib
+
+replace github.com/wailsapp/wails/v2 => ./third_party/wails
+
+replace github.com/wailsapp/go-webview2 => ./third_party/go-webview2
