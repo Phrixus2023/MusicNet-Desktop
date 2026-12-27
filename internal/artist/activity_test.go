@@ -399,8 +399,8 @@ func TestShortNameSearchesWithSingerContext(t *testing.T) {
 func TestOldActivityCacheSanitizedOnOpen(t *testing.T) {
 	dir := t.TempDir()
 	old := `{"activities":{
-"大門一也":{"name":"大門一也","news":[{"title":"打開大門 引進一也人才","url":"https://example.com/1"},{"title":"大門一也近况","url":"https://example.com/2"}],"releases":[]},
-"李昊":{"name":"李昊","news":[{"title":"门将李昊回应留洋","url":"https://example.com/3"},{"title":"歌手李昊红馆开唱","url":"https://example.com/4"}],"releases":[]}
+"大門一也":{"name":"大門一也","news":[{"title":"打開大門 引進一也人才","url":"https://example.com/1","time":"1天前"},{"title":"大門一也近况","url":"https://example.com/2","time":"1天前"}],"releases":[]},
+"李昊":{"name":"李昊","news":[{"title":"门将李昊回应留洋","url":"https://example.com/3","time":"1天前"},{"title":"歌手李昊红馆开唱","url":"https://example.com/4","time":"1天前"}],"releases":[]}
 }}`
 	if err := os.WriteFile(filepath.Join(dir, "artist_activity.json"), []byte(old), 0o600); err != nil {
 		t.Fatal(err)
@@ -446,7 +446,7 @@ func TestRemoteActivityMergeAndCachedSnapshot(t *testing.T) {
 	local := Activity{
 		Name:      "周杰伦",
 		UpdatedAt: now - 1000,
-		News:      []ActivityItem{{Title: "本机资讯A", URL: "https://example.com/a"}},
+		News:      []ActivityItem{{Title: "本机资讯A", URL: "https://example.com/a", Time: "1小时前"}},
 		Releases:  []ReleaseItem{},
 	}
 	svc.mu.Lock()
@@ -459,8 +459,8 @@ func TestRemoteActivityMergeAndCachedSnapshot(t *testing.T) {
 			Name:      "周杰倫",
 			UpdatedAt: now,
 			News: []ActivityItem{
-				{Title: "远端资讯B", URL: "https://example.com/b"},
-				{Title: "重复的A", URL: "https://example.com/a"},
+				{Title: "远端资讯B", URL: "https://example.com/b", Time: "昨天"},
+				{Title: "重复的A", URL: "https://example.com/a", Time: "1小时前"},
 			},
 			Releases: []ReleaseItem{{Title: "新歌R", URL: "https://example.com/r", Date: "2026-01-01"}},
 		},
@@ -488,7 +488,7 @@ func TestRemoteActivityMergeAndCachedSnapshot(t *testing.T) {
 	if len(snap2) != 1 || len(snap2[0].News) != 2 || len(snap2[0].Releases) != 1 {
 		t.Fatalf("merged cache not persisted: %+v", snap2)
 	}
-	if svc2.ImportRemote([]Activity{{Name: "周杰伦", UpdatedAt: now, News: []ActivityItem{{Title: "远端资讯B", URL: "https://example.com/b"}}, Releases: []ReleaseItem{{Title: "新歌R", URL: "https://example.com/r", Date: "2026-01-01"}}}}) {
+	if svc2.ImportRemote([]Activity{{Name: "周杰伦", UpdatedAt: now, News: []ActivityItem{{Title: "远端资讯B", URL: "https://example.com/b", Time: "1天前"}}, Releases: []ReleaseItem{{Title: "新歌R", URL: "https://example.com/r", Date: "2026-01-01"}}}}) {
 		t.Fatal("re-importing identical remote data should not report changes")
 	}
 }
@@ -559,5 +559,51 @@ func TestFilterNewsRejectsAcronymAndNamesakeContexts(t *testing.T) {
 	})
 	if len(ye) != 1 || !strings.Contains(ye[0].Title, "拉斯维加斯") {
 		t.Fatalf("叶蒨文 filtered = %+v", ye)
+	}
+}
+
+func TestFilterRecentNews(t *testing.T) {
+	now := time.Date(2026, 12, 27, 13, 0, 0, 0, newsCST)
+	raw := []struct {
+		time string
+		want bool
+	}{
+		{"刚刚", true},
+		{"2小时前", true},
+		{"昨天13:09", true},
+		{"前天10:05", true},
+		{"3天前", true},
+		{"6天前", true},
+		{"7天前", false},
+		{"1周前", false},
+		{"12月21日", true},
+		{"12月20日", false},
+		{"12-25", true},
+		{"12-19", false},
+		{"2026-12-27 00:00", true},
+		{"2026-12-21 08:00", true},
+		{"2026-12-20 23:59", false},
+		{"2026年12月25日", true},
+		{"2026-09-28 00:00", false},
+		{"2025年12月27日", false},
+		{"12月30日", false},
+		{"", false},
+	}
+	items := make([]ActivityItem, 0, len(raw))
+	for _, r := range raw {
+		items = append(items, ActivityItem{Title: r.time, Time: r.time, URL: "https://example.com/" + r.time})
+	}
+	got := filterRecentNews(items, now)
+	if len(got) != 11 {
+		t.Fatalf("recent count = %d, got %+v", len(got), got)
+	}
+	gotSet := map[string]bool{}
+	for _, it := range got {
+		gotSet[it.Time] = true
+	}
+	for _, r := range raw {
+		if gotSet[r.time] != r.want {
+			t.Errorf("time %q kept=%v, want %v", r.time, gotSet[r.time], r.want)
+		}
 	}
 }

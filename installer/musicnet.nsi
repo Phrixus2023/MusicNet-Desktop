@@ -14,14 +14,14 @@ ManifestDPIAware true
 
 !define APP_NAME "MusicNet Desktop"
 !define APP_EXE "musicnet.exe"
-!define APP_VERSION "0.1.77"
+!define APP_VERSION "0.1.78"
 !define APP_PUBLISHER "MusicNet"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\MusicNetDesktop"
 
-!define SOURCE_EXE "..\release\MusicNet-Desktop-v0.1.77-windows-amd64\musicnet.exe"
+!define SOURCE_EXE "..\release\MusicNet-Desktop-v0.1.78-windows-amd64\musicnet.exe"
 !define SOURCE_README "..\README.md"
 !define SOURCE_HELP "..\docs\HELP.md"
-!define SOURCE_RELEASE_NOTES "..\release\MusicNet-Desktop-v0.1.77-windows-amd64\RELEASE_NOTES.md"
+!define SOURCE_RELEASE_NOTES "..\release\MusicNet-Desktop-v0.1.78-windows-amd64\RELEASE_NOTES.md"
 !define APP_ICON "..\assets\icon\icon.ico"
 
 Name "${APP_NAME} ${APP_VERSION}"
@@ -33,7 +33,7 @@ SetCompressor zlib
 ShowInstDetails show
 ShowUninstDetails show
 
-VIProductVersion "0.1.77.0"
+VIProductVersion "0.1.78.0"
 VIAddVersionKey /LANG=2052 "ProductName" "${APP_NAME}"
 VIAddVersionKey /LANG=2052 "CompanyName" "${APP_PUBLISHER}"
 VIAddVersionKey /LANG=2052 "FileDescription" "${APP_NAME} 安装程序"

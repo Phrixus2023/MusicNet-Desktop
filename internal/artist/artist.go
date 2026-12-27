@@ -71,7 +71,7 @@ type Service struct {
 const (
 	defaultMBBase = "https://musicbrainz.org/ws/2"
 	defaultNEBase = "https://music.163.com/api"
-	mbUserAgent   = "MusicNet-Desktop/0.1.77 (https://github.com/Phrixus2023/MusicNet-Desktop)"
+	mbUserAgent   = "MusicNet-Desktop/0.1.78 (https://github.com/Phrixus2023/MusicNet-Desktop)"
 )
 
 // Open 打开（或创建）数据目录下的歌手主页缓存。
@@ -107,13 +107,17 @@ func Open(dataDir string, logf func(format string, args ...any)) (*Service, erro
 			s.activities = f.Activities
 			// 旧版缓存的资讯未做歌手名/同名人物过滤：原地清理并写回新版本，避免升级后旧垃圾内容再展示 30 分钟。
 			if f.Version < activityCacheVersion {
+				now := s.now()
 				for _, act := range s.activities {
 					if act != nil {
 						before := len(act.News)
 						act.News = filterNewsForArtist(act.Name, act.News)
+						relevanceDropped := len(act.News) != before
+						// 资讯只保留当天及最近一周；单纯因时间过旧被裁掉的条目无需立刻重抓全部歌手。
+						act.News = filterRecentNews(act.News, now)
 						// 新版过滤规则刚剔除过无关资讯，或旧版两字中文姓名改用了「姓名 + 歌手」查询：
 						// 标记为过期，下次动态预热/打开时自动用新查询重抓。
-						if len(act.News) != before || (f.Version < 3 && isShortHanName(act.Name)) {
+						if relevanceDropped || (f.Version < 3 && isShortHanName(act.Name)) {
 							act.UpdatedAt = 0
 						}
 					}

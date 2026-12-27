@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -57,7 +58,19 @@ type storedActivityFile struct {
 }
 
 // activityCacheVersion 是本地动态缓存的规则版本。旧版本缓存加载时会重新做资讯相关性过滤。
-const activityCacheVersion = 6
+const activityCacheVersion = 7
+
+// 动态资讯只保留当天和最近一周（含当天共 7 个自然日）的内容。
+const activityNewsMaxAgeDays = 7
+
+var (
+	newsCST             = time.FixedZone("CST", 8*3600)
+	newsAgoRe           = regexp.MustCompile(`^(\d+)\s*(秒|分钟|小时|天|周|星期)前`)
+	newsDayWordRe       = regexp.MustCompile(`^(今天|今日|昨天|昨日|前天)\s*(?:(\d{1,2})[:：](\d{2}))?`)
+	newsYMDRe           = regexp.MustCompile(`^(\d{4})[年\-/.](\d{1,2})[月\-/.](\d{1,2})日?(?:\s+(\d{1,2})[:：](\d{2})(?::(\d{2}))?)?`)
+	newsMonthDayRe      = regexp.MustCompile(`^(\d{1,2})月(\d{1,2})日(?:\s*(\d{1,2})[:：](\d{2}))?`)
+	newsSlashMonthDayRe = regexp.MustCompile(`^(\d{1,2})[-/.](\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?$`)
+)
 
 const (
 	maxMergedNewsItems    = 20
@@ -245,6 +258,7 @@ func (s *Service) ImportRemote(remotes []Activity) bool {
 			continue
 		}
 		r.Name = name
+		r.News = filterRecentNews(r.News, s.now())
 		if r.News == nil {
 			r.News = []ActivityItem{}
 		}
@@ -546,12 +560,12 @@ func (s *Service) saveActivityLocked() {
 func (s *Service) fetchNews(ctx context.Context, name string) ([]ActivityItem, error) {
 	items, err := s.fetch360News(ctx, name)
 	if err == nil {
-		return filterNewsForArtist(name, items), nil
+		return filterRecentNews(filterNewsForArtist(name, items), s.now()), nil
 	}
 	s.logf("[artist] 360资讯搜索 %s 失败，改用百度资讯: %v", name, err)
 	bItems, bErr := s.fetchBaiduNews(ctx, name)
 	if bErr == nil {
-		return filterNewsForArtist(name, bItems), nil
+		return filterRecentNews(filterNewsForArtist(name, bItems), s.now()), nil
 	}
 	return nil, fmt.Errorf("360资讯: %v; 百度资讯: %v", err, bErr)
 }
@@ -736,6 +750,127 @@ func newsTextMentionsArtist(text, name, key string) bool {
 		return containsLatinPhrase(text, name)
 	}
 	return key != "" && strings.Contains(normName(foldName(text)), key)
+}
+
+// filterRecentNews 只保留当天及最近一周的资讯；无法识别发布时间或缺失时间的条目直接丢弃。
+func filterRecentNews(items []ActivityItem, now time.Time) []ActivityItem {
+	out := make([]ActivityItem, 0, len(items))
+	local := now.In(newsCST)
+	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, newsCST)
+	cutoff := today.AddDate(0, 0, -(activityNewsMaxAgeDays - 1))
+	maxTime := now.Add(24 * time.Hour)
+	for _, it := range items {
+		t, ok := parseNewsTime(it.Time, now)
+		if !ok {
+			continue
+		}
+		if t.Before(cutoff) || t.After(maxTime) {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+func parseNewsTime(raw string, now time.Time) (time.Time, bool) {
+	raw = strings.TrimSpace(strings.ReplaceAll(raw, "\u3000", " "))
+	raw = strings.TrimSpace(strings.TrimPrefix(raw, "发布于"))
+	if raw == "" {
+		return time.Time{}, false
+	}
+	local := now.In(newsCST)
+	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, newsCST)
+
+	if strings.Contains(raw, "刚刚") {
+		return local, true
+	}
+	if m := newsAgoRe.FindStringSubmatch(raw); m != nil {
+		v, err := strconv.Atoi(m[1])
+		if err != nil {
+			return time.Time{}, false
+		}
+		switch m[2] {
+		case "秒":
+			return now.Add(-time.Duration(v) * time.Second), true
+		case "分钟":
+			return now.Add(-time.Duration(v) * time.Minute), true
+		case "小时":
+			return now.Add(-time.Duration(v) * time.Hour), true
+		case "天":
+			return today.AddDate(0, 0, -v), true
+		case "周", "星期":
+			return today.AddDate(0, 0, -7*v), true
+		}
+	}
+	if m := newsDayWordRe.FindStringSubmatch(raw); m != nil {
+		offset := 0
+		switch m[1] {
+		case "昨天", "昨日":
+			offset = 1
+		case "前天":
+			offset = 2
+		}
+		h, min := 0, 0
+		if m[2] != "" {
+			h, _ = strconv.Atoi(m[2])
+			min, _ = strconv.Atoi(m[3])
+		}
+		return today.AddDate(0, 0, -offset).Add(time.Duration(h)*time.Hour + time.Duration(min)*time.Minute), true
+	}
+	if m := newsYMDRe.FindStringSubmatch(raw); m != nil {
+		year, _ := strconv.Atoi(m[1])
+		month, _ := strconv.Atoi(m[2])
+		day, _ := strconv.Atoi(m[3])
+		h, min, sec := 0, 0, 0
+		if m[4] != "" {
+			h, _ = strconv.Atoi(m[4])
+			min, _ = strconv.Atoi(m[5])
+			if m[6] != "" {
+				sec, _ = strconv.Atoi(m[6])
+			}
+		}
+		t := time.Date(year, time.Month(month), day, h, min, sec, 0, newsCST)
+		if t.Month() != time.Month(month) || t.Day() != day {
+			return time.Time{}, false
+		}
+		return t, true
+	}
+	monthDay := func(mon, day int, h, min int) (time.Time, bool) {
+		if mon < 1 || mon > 12 || day < 1 || day > 31 {
+			return time.Time{}, false
+		}
+		t := time.Date(today.Year(), time.Month(mon), day, h, min, 0, 0, newsCST)
+		if t.Month() != time.Month(mon) || t.Day() != day {
+			return time.Time{}, false
+		}
+		// 只有月日没有年份：若日期晚于今天，视为去年同日（例如年初搜到 12 月的旧闻）。
+		tDate := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, newsCST)
+		if tDate.After(today) {
+			t = time.Date(today.Year()-1, time.Month(mon), day, h, min, 0, 0, newsCST)
+		}
+		return t, true
+	}
+	if m := newsMonthDayRe.FindStringSubmatch(raw); m != nil {
+		mon, _ := strconv.Atoi(m[1])
+		day, _ := strconv.Atoi(m[2])
+		h, min := 0, 0
+		if m[3] != "" {
+			h, _ = strconv.Atoi(m[3])
+			min, _ = strconv.Atoi(m[4])
+		}
+		return monthDay(mon, day, h, min)
+	}
+	if m := newsSlashMonthDayRe.FindStringSubmatch(raw); m != nil {
+		mon, _ := strconv.Atoi(m[1])
+		day, _ := strconv.Atoi(m[2])
+		h, min := 0, 0
+		if m[3] != "" {
+			h, _ = strconv.Atoi(m[3])
+			min, _ = strconv.Atoi(m[4])
+		}
+		return monthDay(mon, day, h, min)
+	}
+	return time.Time{}, false
 }
 
 // filterNewsForArtist 只保留确实提到该歌手、且不是明显属于其他行业/普通同名人物或搜索分词误匹配的资讯。
