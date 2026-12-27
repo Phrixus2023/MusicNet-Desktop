@@ -275,6 +275,125 @@ func TestLiveActivity(t *testing.T) {
 	}
 }
 
+func TestNewsRelevanceFilter(t *testing.T) {
+	if got := newsQuery("李昊"); got != "李昊 歌手" {
+		t.Fatalf("newsQuery(李昊) = %q", got)
+	}
+	if got := newsQuery("周杰伦"); got != "周杰伦" {
+		t.Fatalf("newsQuery(周杰伦) = %q", got)
+	}
+	if got := newsQuery("大門一也"); got != "大門一也" {
+		t.Fatalf("newsQuery(大門一也) = %q", got)
+	}
+
+	gateItems := []ActivityItem{
+		{Title: "嘉興嘉善人工智能核心產業長出硬實力", Summary: "打開大門 引進一也人才"},
+		{Title: "在京招飛首向文科女敞開大門", Summary: "一也"},
+		{Title: "大門一也献唱奥特曼主题曲", Summary: "歌手大門一也"},
+		{Title: "大門一也近况"},
+	}
+	got := filterNewsForArtist("大門一也", gateItems)
+	if len(got) != 2 || got[0].Title != "大門一也献唱奥特曼主题曲" || got[1].Title != "大門一也近况" {
+		t.Fatalf("大門一也 filtered = %+v", got)
+	}
+
+	liItems := []ActivityItem{
+		{Title: "中超2027赛季冬窗将至,李昊等本土优质球员可能溢价", Summary: "多支球队关注"},
+		{Title: "昨晚比赛后,门将李昊迅速蹿红", Summary: "点球大战"},
+		{Title: "卢进会见济南高新区管委会副主任、济高控股集团董事长李昊一行", Summary: "座谈会"},
+		{Title: "青年歌手李昊受聘为顺德城市形象推广大使", Summary: "歌手"},
+		{Title: "种地吧李昊状态让粉丝谴责三方", Summary: "热搜"},
+	}
+	got = filterNewsForArtist("李昊", liItems)
+	if len(got) != 2 || !strings.Contains(got[0].Title, "青年歌手李昊") || !strings.Contains(got[1].Title, "种地吧李昊") {
+		t.Fatalf("李昊 filtered = %+v", got)
+	}
+
+	// 歌手名使用繁体、资讯正文使用简体时也能匹配。
+	huang := filterNewsForArtist("黃霑", []ActivityItem{
+		{Title: "“鬼才”黄沾值得吗?", Summary: "黄沾被六次退稿后的灵光乍现"},
+		{Title: "黄沾音乐会", Summary: "纪念黄沾"},
+	})
+	if len(huang) != 2 {
+		t.Fatalf("黃霑 folded filtered = %+v", huang)
+	}
+
+	// 三字及以上姓名不做行业冲突过滤，保留同名企业家等间接相关报道（如周杰伦代言的美邦）。
+	jay := filterNewsForArtist("周杰伦", []ActivityItem{{Title: "周杰伦也救不了的美邦", Summary: "A股休闲服饰第一股"}})
+	if len(jay) != 1 {
+		t.Fatalf("周杰伦 filtered = %+v", jay)
+	}
+}
+
+func TestShortNameSearchesWithSingerContext(t *testing.T) {
+	const page = `<html><body><ul>
+<li class="res-list" data-url="https://example.com/news/1"><a href="https://example.com/news/1"><h3 class="g-title">门将李昊回应留洋</h3><p class="summary">中超球员</p><cite class="sitename">体育报</cite><span class="time">1天前</span></a></li>
+<li class="res-list" data-url="https://example.com/news/2"><a href="https://example.com/news/2"><h3 class="g-title">歌手李昊红馆开唱</h3><p class="summary">演唱会现场</p><cite class="sitename">娱乐报</cite><span class="time">2天前</span></a></li>
+</ul></body></html>`
+	var query string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ns":
+			query = r.URL.Query().Get("q")
+			_, _ = w.Write([]byte(page))
+		case "/search/get/web":
+			_ = writeTestJSON(w, map[string]any{"result": map[string]any{"artists": []any{}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	s, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.newsBase = srv.URL + "/ns"
+	s.baiduNewsBase = srv.URL + "/baidu"
+	s.neBase = srv.URL
+	s.client = srv.Client()
+
+	act := s.Activity(context.Background(), "李昊", false)
+	if query != "李昊 歌手" {
+		t.Fatalf("360 query = %q, want 李昊 歌手", query)
+	}
+	if len(act.News) != 1 || act.News[0].Title != "歌手李昊红馆开唱" {
+		t.Fatalf("unexpected filtered news: %+v", act.News)
+	}
+}
+
+func TestOldActivityCacheSanitizedOnOpen(t *testing.T) {
+	dir := t.TempDir()
+	old := `{"activities":{
+"大門一也":{"name":"大門一也","news":[{"title":"打開大門 引進一也人才","url":"https://example.com/1"},{"title":"大門一也近况","url":"https://example.com/2"}],"releases":[]},
+"李昊":{"name":"李昊","news":[{"title":"门将李昊回应留洋","url":"https://example.com/3"},{"title":"歌手李昊红馆开唱","url":"https://example.com/4"}],"releases":[]}
+}}`
+	if err := os.WriteFile(filepath.Join(dir, "artist_activity.json"), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.activities["大門一也"]; got == nil || len(got.News) != 1 || got.News[0].Title != "大門一也近况" {
+		t.Fatalf("大门一也 cache not sanitized: %+v", got)
+	}
+	if got := s.activities["李昊"]; got == nil || len(got.News) != 1 || got.News[0].Title != "歌手李昊红馆开唱" {
+		t.Fatalf("李昊 cache not sanitized: %+v", got)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "artist_activity.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved storedActivityFile
+	if err := json.Unmarshal(b, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.Version != activityCacheVersion {
+		t.Fatalf("saved version = %d, want %d", saved.Version, activityCacheVersion)
+	}
+}
+
 func writeTestJSON(w http.ResponseWriter, v any) error {
 	w.Header().Set("Content-Type", "application/json")
 	return json.NewEncoder(w).Encode(v)

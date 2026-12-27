@@ -105,6 +105,19 @@ func Open(dataDir string, logf func(format string, args ...any)) (*Service, erro
 		var f storedActivityFile
 		if json.Unmarshal(b, &f) == nil && f.Activities != nil {
 			s.activities = f.Activities
+			// 旧版缓存的资讯未做歌手名/同名人物过滤：原地清理并写回新版本，避免升级后旧垃圾内容再展示 30 分钟。
+			if f.Version < activityCacheVersion {
+				for _, act := range s.activities {
+					if act != nil {
+						act.News = filterNewsForArtist(act.Name, act.News)
+						// 两字中文姓名改用了「姓名 + 歌手」查询，旧结果已不完整：标记为过期，下次打开动态页时自动重抓。
+						if isShortHanName(act.Name) {
+							act.UpdatedAt = 0
+						}
+					}
+				}
+				s.saveActivityLocked()
+			}
 		}
 	}
 	// 旧版本手动绑定的链接统一叫「我的绑定」；启动时按域名补齐平台标签（如抖音）。

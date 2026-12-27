@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	xhtml "golang.org/x/net/html"
@@ -49,8 +50,12 @@ type Activity struct {
 }
 
 type storedActivityFile struct {
+	Version    int                  `json:"version,omitempty"`
 	Activities map[string]*Activity `json:"activities"`
 }
+
+// activityCacheVersion 是本地动态缓存的规则版本。旧版本缓存加载时会重新做资讯相关性过滤。
+const activityCacheVersion = 3
 
 const (
 	defaultNewsBase      = "https://news.so.com/ns"
@@ -238,7 +243,7 @@ func (s *Service) Activities(ctx context.Context, rawNames []string, refresh boo
 }
 
 func (s *Service) saveActivityLocked() {
-	b, err := json.MarshalIndent(storedActivityFile{Activities: s.activities}, "", "  ")
+	b, err := json.MarshalIndent(storedActivityFile{Version: activityCacheVersion, Activities: s.activities}, "", "  ")
 	if err != nil {
 		return
 	}
@@ -258,14 +263,117 @@ func (s *Service) saveActivityLocked() {
 func (s *Service) fetchNews(ctx context.Context, name string) ([]ActivityItem, error) {
 	items, err := s.fetch360News(ctx, name)
 	if err == nil {
-		return items, nil
+		return filterNewsForArtist(name, items), nil
 	}
 	s.logf("[artist] 360资讯搜索 %s 失败，改用百度资讯: %v", name, err)
 	bItems, bErr := s.fetchBaiduNews(ctx, name)
 	if bErr == nil {
-		return bItems, nil
+		return filterNewsForArtist(name, bItems), nil
 	}
 	return nil, fmt.Errorf("360资讯: %v; 百度资讯: %v", err, bErr)
+}
+
+// newsQuery 返回资讯搜索关键词。两字中文姓名重名极多（例如“李昊”同时对应歌手、足球门将和企业家），
+// 追加“歌手”让搜索倾向音乐/娱乐领域；三字及以上或外文名保持原样，避免缩小召回范围。
+func newsQuery(name string) string {
+	if isShortHanName(name) {
+		return name + " 歌手"
+	}
+	return name
+}
+
+func isShortHanName(name string) bool {
+	n := 0
+	for _, r := range name {
+		if !unicode.Is(unicode.Han, r) {
+			return false
+		}
+		n++
+	}
+	return n == 2
+}
+
+// 两字中文姓名的资讯需要排除其他行业同名人物：命中强冲突领域词且没有任何音乐/娱乐语境时丢弃。
+var (
+	entertainmentContextTerms = []string{
+		"歌手", "歌曲", "新歌", "单曲", "专辑", "唱片", "演唱会", "巡演", "音乐会", "音乐节", "音乐", "乐队", "主唱",
+		"演唱", "献唱", "翻唱", "合唱", "歌词", "作曲", "作词", "编曲", "旋律", "MV", "舞台", "出道", "粉丝", "歌迷",
+		"偶像", "男团", "女团", "练习生", "经纪", "工作室", "演员", "电影", "电视剧", "网剧", "综艺", "节目", "导演",
+		"编剧", "红毯", "颁奖", "热搜", "娱乐", "明星", "剧组", "杀青", "开播",
+	}
+	otherDomainConflictTerms = []string{
+		"足球", "篮球", "排球", "网球", "乒乓", "球员", "门将", "前锋", "中场", "后卫", "主教练", "教练", "球队", "俱乐部",
+		"中超", "中甲", "中乙", "亚冠", "世界杯", "亚洲杯", "NBA", "CBA", "联赛", "赛季", "转会", "进球", "点球", "留洋",
+		"赛场", "比分", "绝杀", "首发", "替补", "国足", "国奥", "国安", "申花", "海港",
+		"董事长", "集团", "公司", "企业", "党委", "书记", "市长", "省长", "主席", "部长", "主任", "委员", "政府", "管委会",
+		"会见", "座谈", "调研", "会议", "公示", "任命", "教授", "院士", "研究院", "大学", "医院", "医生", "股市", "股票",
+		"基金", "证券", "银行", "上市", "总裁", "CEO", "总经理",
+	}
+)
+
+// 常见繁体字到简体字的折叠表，用于「黃霑 / 黄沾」「鄧紫棋 / 邓紫棋」这类简繁混用的歌手名匹配。
+const (
+	tradNameChars = "門這個們時會為與來見聽還麼樣過現開關無電聲樂團對後從車長風飛機書畫區醫藥師學國親愛夢頭臉髮發臺臺灣島東廣慶場館廳樓閣問間陰陽雲龍鳳鳥魚馬輪轉運連遠邊達進選遺郵鄉鄰鄭鄧張劉陳楊黃羅蕭謝蘇吳許趙孫葉鍾譚韋於餘歐齊傑華榮豔艷嬌嫻詠憶蓮呂麗費賢傳葦樺萬強嶽動兒倫靜瑋亞盧禮瑩懸綺貞鋒軒駒貫紅鈞樹韓偉銘輝濤鵬凱澤剛曉穎儀霑"
+	simNameChars  = "门这个们时会为与来见听还么样过现开关无电声乐团对后从车长风飞机书画区医药师学国亲爱梦头脸发发台台湾岛东广庆场馆厅楼阁问间阴阳云龙风鸟鱼马轮转运连远边达进选遗邮乡邻郑邓张刘陈杨黄罗萧谢苏吴许赵孙叶钟谭韦于余欧齐杰华荣艳艳娇娴咏忆莲吕丽费贤传苇桦万强岳动儿伦静玮亚卢礼莹悬绮贞锋轩驹贯红钧树韩伟铭辉涛鹏凯泽刚晓颖仪沾"
+)
+
+func foldName(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if x, ok := tradToSimp[r]; ok {
+			r = x
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+var tradToSimp = func() map[rune]rune {
+	t := []rune(tradNameChars)
+	s := []rune(simNameChars)
+	if len(t) != len(s) {
+		panic("artist: 简繁字表长度不一致")
+	}
+	m := make(map[rune]rune, len(t))
+	for i := range t {
+		m[t[i]] = s[i]
+	}
+	return m
+}()
+
+// filterNewsForArtist 只保留确实提到该歌手、且不是明显属于其他行业同名人物/搜索分词误匹配的资讯。
+func filterNewsForArtist(name string, items []ActivityItem) []ActivityItem {
+	out := make([]ActivityItem, 0, len(items))
+	key := normName(foldName(name))
+	if key == "" {
+		return out
+	}
+	short := isShortHanName(name)
+	for _, it := range items {
+		titleKey := normName(foldName(it.Title))
+		summaryKey := normName(foldName(it.Summary))
+		if !strings.Contains(titleKey, key) && !strings.Contains(summaryKey, key) {
+			continue
+		}
+		if short {
+			corpus := it.Title + " " + it.Summary
+			if containsAnyTerm(corpus, otherDomainConflictTerms) && !containsAnyTerm(corpus, entertainmentContextTerms) {
+				continue
+			}
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+func containsAnyTerm(text string, terms []string) bool {
+	lower := strings.ToLower(text)
+	for _, term := range terms {
+		if strings.Contains(lower, strings.ToLower(term)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) getHTML(ctx context.Context, rawURL string, headers map[string]string, timeout time.Duration) ([]byte, error) {
@@ -295,7 +403,7 @@ func (s *Service) getHTML(ctx context.Context, rawURL string, headers map[string
 
 func (s *Service) fetch360News(ctx context.Context, name string) ([]ActivityItem, error) {
 	q := url.Values{}
-	q.Set("q", name)
+	q.Set("q", newsQuery(name))
 	q.Set("pn", "1")
 	q.Set("tn", "news")
 	q.Set("rank", "pdate")
@@ -416,7 +524,7 @@ func (s *Service) fetchBaiduNews(ctx context.Context, name string) ([]ActivityIt
 	q.Set("rtt", "1")
 	q.Set("bsst", "1")
 	q.Set("cl", "2")
-	q.Set("wd", name)
+	q.Set("wd", newsQuery(name))
 	rawURL := s.baiduNewsBase + "?" + q.Encode()
 	body, err := s.getHTML(ctx, rawURL, map[string]string{
 		"User-Agent":      newsUserAgent,
