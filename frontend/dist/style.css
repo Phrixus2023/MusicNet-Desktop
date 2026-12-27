@@ -1865,7 +1865,8 @@ body[data-skin="light"].win-animating .player {
   -webkit-backdrop-filter: none;
 }
 
-/* 透明窗口 + 页面自绘圆角：让最外围 24px 圆角由 Chromium 抗锯齿渲染，避免 SetWindowRgn 的硬裁剪毛刺 */
+/* 玻璃风格窗口外沿：使用 Windows 原生抗锯齿圆角，页面根容器铺满矩形窗口，
+   避免页面自绘透明圆角与系统圆角半径不一致时在四角露出白色底衬 */
 html { background: transparent; }
 body[data-skin="smooth"],
 body[data-skin="light"] { background: transparent; }
@@ -1873,7 +1874,6 @@ body[data-skin="smooth"]::before,
 body[data-skin="light"]::before { display: none; }
 body[data-skin="smooth"] #app {
   overflow: hidden;
-  border-radius: 24px;
   background:
     radial-gradient(36% 42% at 16% 22%, rgba(84, 205, 255, .40), transparent 72%),
     radial-gradient(38% 44% at 84% 16%, rgba(255, 142, 190, .28), transparent 72%),
@@ -1885,7 +1885,6 @@ body[data-skin="smooth"] #app {
 }
 body[data-skin="light"] #app {
   overflow: hidden;
-  border-radius: 24px;
   background:
     radial-gradient(36% 40% at 12% 16%, rgba(255, 255, 255, .96), transparent 72%),
     radial-gradient(34% 38% at 82% 10%, rgba(170, 205, 244, .56), transparent 72%),
@@ -1904,6 +1903,6 @@ body[data-skin="light"] #app {
   body[data-skin="light"] #app { animation: none; }
 }
 
-/* 最大化 / 全屏时外沿恢复直角，避免屏幕四角露出透明圆角 */
+/* 最大化 / 全屏时由 DWM 保持直角，无需页面额外裁切 */
 body.win-maximized[data-skin="smooth"] #app,
 body.win-maximized[data-skin="light"] #app { border-radius: 0; }
