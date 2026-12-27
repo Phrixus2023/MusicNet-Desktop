@@ -23,14 +23,26 @@ import (
 	xhtml "golang.org/x/net/html"
 )
 
-// ActivityItem 是全网近期提到该歌手的一条资讯。
+// ActivityItem 是全网近期提到该歌手的一条资讯，或来自演出聚合站的演出 / 审批公示条目。
 type ActivityItem struct {
 	Title   string `json:"title"`
 	URL     string `json:"url"`
 	Source  string `json:"source,omitempty"`
 	Time    string `json:"time,omitempty"`
 	Summary string `json:"summary,omitempty"`
+	// Kind 为空表示普通资讯；event 为待开演/售票中的演出，notice 为演出审批公示，
+	// event_news 为演出站内的专项资讯（仍按最近一周过滤）。
+	Kind string `json:"kind,omitempty"`
+	// Date / EndDate 是演出或审批条目的起止日期（YYYY-MM-DD），用于判断是否已过期及排序。
+	Date    string `json:"date,omitempty"`
+	EndDate string `json:"end_date,omitempty"`
 }
+
+const (
+	activityKindEvent     = "event"
+	activityKindNotice    = "notice"
+	activityKindEventNews = "event_news"
+)
 
 // ReleaseItem 是歌手近期发行的一张专辑 / 单曲。
 type ReleaseItem struct {
@@ -58,7 +70,7 @@ type storedActivityFile struct {
 }
 
 // activityCacheVersion 是本地动态缓存的规则版本。旧版本缓存加载时会重新做资讯相关性过滤。
-const activityCacheVersion = 8
+const activityCacheVersion = 9
 
 // 动态资讯只保留当天和最近一周（含当天共 7 个自然日）的内容。
 const activityNewsMaxAgeDays = 7
@@ -149,6 +161,50 @@ func mergeActivityNews(primary, secondary []ActivityItem) []ActivityItem {
 	}
 	appendList(primary)
 	appendList(secondary)
+	return sortActivityItems(out)
+}
+
+// isUpcomingActivityKind 表示演出 / 审批公示条目：保留未来场次，不受普通资讯最近一周窗口限制。
+func isUpcomingActivityKind(kind string) bool {
+	return kind == activityKindEvent || kind == activityKindNotice
+}
+
+func activityKindRank(kind string) int {
+	switch kind {
+	case activityKindEvent:
+		return 0
+	case activityKindNotice:
+		return 1
+	case activityKindEventNews:
+		return 2
+	default:
+		return 3
+	}
+}
+
+// sortActivityItems 将演出与审批公示排在普通资讯之前：演出按最近场次升序，审批公示紧随其后；普通资讯保持原顺序。
+func sortActivityItems(items []ActivityItem) []ActivityItem {
+	out := append([]ActivityItem(nil), items...)
+	sort.SliceStable(out, func(i, j int) bool {
+		ri, rj := activityKindRank(out[i].Kind), activityKindRank(out[j].Kind)
+		if ri != rj {
+			return ri < rj
+		}
+		if ri <= 1 {
+			di := strings.TrimSpace(out[i].Date)
+			if di == "" {
+				di = strings.TrimSpace(out[i].EndDate)
+			}
+			dj := strings.TrimSpace(out[j].Date)
+			if dj == "" {
+				dj = strings.TrimSpace(out[j].EndDate)
+			}
+			if di != dj {
+				return di < dj
+			}
+		}
+		return false
+	})
 	return out
 }
 
@@ -295,6 +351,7 @@ func (s *Service) ImportRemote(remotes []Activity) bool {
 const (
 	defaultNewsBase      = "https://news.so.com/ns"
 	defaultBaiduNewsBase = "https://www.baidu.com/s"
+	defaultEventBase     = "https://www.df962388.com"
 	maxNewsItems         = 10
 	maxReleaseItems      = 6
 	maxSummaryRunes      = 220
@@ -369,7 +426,12 @@ func (s *Service) Activity(ctx context.Context, rawName string, refresh bool) Ac
 		partial = true
 		s.logf("[artist] %s 近期资讯获取失败: %v", name, newsErr)
 		if len(old.News) > 0 {
-			news = old.News
+			if len(news) > 0 {
+				// 普通资讯源失败但演出源成功：保留旧资讯并合并新抓到的演出条目。
+				news = mergeActivityNews(old.News, news)
+			} else {
+				news = old.News
+			}
 		}
 	}
 	if relErr != nil {
@@ -558,16 +620,47 @@ func (s *Service) saveActivityLocked() {
 // ---------- 近期资讯 ----------
 
 func (s *Service) fetchNews(ctx context.Context, name string) ([]ActivityItem, error) {
+	var (
+		eventItems []ActivityItem
+		eventErr   error
+		evWG       sync.WaitGroup
+	)
+	if strings.TrimSpace(s.eventBase) != "" {
+		evWG.Add(1)
+		go func() {
+			defer evWG.Done()
+			eventItems, eventErr = s.fetchEventNews(ctx, name)
+		}()
+	}
 	items, err := s.fetch360News(ctx, name)
+	var general []ActivityItem
+	var generalErr error
 	if err == nil {
-		return filterRecentNews(filterNewsForArtist(name, items), s.now()), nil
+		general = filterNewsForArtist(name, items)
+	} else {
+		s.logf("[artist] 360资讯搜索 %s 失败，改用百度资讯: %v", name, err)
+		bItems, bErr := s.fetchBaiduNews(ctx, name)
+		if bErr != nil {
+			generalErr = fmt.Errorf("360资讯: %v; 百度资讯: %v", err, bErr)
+		} else {
+			general = filterNewsForArtist(name, bItems)
+		}
 	}
-	s.logf("[artist] 360资讯搜索 %s 失败，改用百度资讯: %v", name, err)
-	bItems, bErr := s.fetchBaiduNews(ctx, name)
-	if bErr == nil {
-		return filterRecentNews(filterNewsForArtist(name, bItems), s.now()), nil
+	evWG.Wait()
+	if eventErr != nil {
+		s.logf("[artist] 演出资讯 %s 获取失败: %v", name, eventErr)
 	}
-	return nil, fmt.Errorf("360资讯: %v; 百度资讯: %v", err, bErr)
+	eventItems = filterActivityItemsForArtist(name, eventItems)
+	if generalErr != nil {
+		// 普通资讯源全部失败时仍返回已抓到的演出条目，便于上层与旧缓存合并保留演出信息。
+		eventOnly := sortActivityItems(filterRecentNews(eventItems, s.now()))
+		if len(eventOnly) == 0 {
+			return nil, generalErr
+		}
+		return eventOnly, generalErr
+	}
+	combined := append(eventItems, general...)
+	return sortActivityItems(filterRecentNews(combined, s.now())), nil
 }
 
 // newsQuery 返回资讯搜索关键词。两字中文姓名重名极多（例如“李昊”同时对应歌手、足球门将和企业家），
@@ -752,7 +845,8 @@ func newsTextMentionsArtist(text, name, key string) bool {
 	return key != "" && strings.Contains(normName(foldName(text)), key)
 }
 
-// filterRecentNews 只保留当天及最近一周的资讯；无法识别发布时间或缺失时间的条目直接丢弃。
+// filterRecentNews 只保留当天及最近一周的资讯；演出与审批公示保留今天及未来场次；
+// 无法识别发布时间或缺失时间的普通资讯直接丢弃。
 func filterRecentNews(items []ActivityItem, now time.Time) []ActivityItem {
 	out := make([]ActivityItem, 0, len(items))
 	local := now.In(newsCST)
@@ -760,7 +854,29 @@ func filterRecentNews(items []ActivityItem, now time.Time) []ActivityItem {
 	cutoff := today.AddDate(0, 0, -(activityNewsMaxAgeDays - 1))
 	maxTime := now.Add(24 * time.Hour)
 	for _, it := range items {
+		if isUpcomingActivityKind(it.Kind) {
+			endRaw := strings.TrimSpace(it.EndDate)
+			if endRaw == "" {
+				endRaw = strings.TrimSpace(it.Date)
+			}
+			if endRaw == "" {
+				if m := regexp.MustCompile(`^(\d{4}-\d{2}-\d{2})`).FindStringSubmatch(strings.TrimSpace(it.Time)); m != nil {
+					endRaw = m[1]
+				}
+			}
+			end, err := time.ParseInLocation("2006-01-02", endRaw, newsCST)
+			if err != nil || end.Before(today) {
+				continue
+			}
+			out = append(out, it)
+			continue
+		}
 		t, ok := parseNewsTime(it.Time, now)
+		if !ok {
+			if strings.TrimSpace(it.Date) != "" {
+				t, ok = parseNewsTime(it.Date, now)
+			}
+		}
 		if !ok {
 			continue
 		}
@@ -770,6 +886,28 @@ func filterRecentNews(items []ActivityItem, now time.Time) []ActivityItem {
 		out = append(out, it)
 	}
 	return out
+}
+
+// filterActivityItemsForArtist 对普通资讯使用完整的相关性过滤；演出 / 审批 / 演出资讯只要求确实提到该歌手。
+func filterActivityItemsForArtist(name string, items []ActivityItem) []ActivityItem {
+	var special, normal []ActivityItem
+	for _, it := range items {
+		switch it.Kind {
+		case activityKindEvent, activityKindNotice, activityKindEventNews:
+			special = append(special, it)
+		default:
+			normal = append(normal, it)
+		}
+	}
+	filteredSpecial := make([]ActivityItem, 0, len(special))
+	key := ActivityNameKey(name)
+	for _, it := range special {
+		if newsTextMentionsArtist(it.Title+" "+it.Summary, name, key) {
+			filteredSpecial = append(filteredSpecial, it)
+		}
+	}
+	normal = filterNewsForArtist(name, normal)
+	return append(filteredSpecial, normal...)
 }
 
 func parseNewsTime(raw string, now time.Time) (time.Time, bool) {
@@ -1126,6 +1264,297 @@ func parseBaiduNewsHTML(page string) ([]ActivityItem, error) {
 	return items, nil
 }
 
+// ---------- 演出资讯（东方演出网聚合：演出排期、审批公示、演出相关资讯） ----------
+
+func (s *Service) fetchEventNews(ctx context.Context, name string) ([]ActivityItem, error) {
+	base := strings.TrimRight(strings.TrimSpace(s.eventBase), "/")
+	if base == "" || strings.TrimSpace(name) == "" {
+		return nil, nil
+	}
+	q := url.Values{}
+	q.Set("q", name)
+	rawURL := base + "/search?" + q.Encode()
+	body, err := s.getHTML(ctx, rawURL, map[string]string{
+		"User-Agent":      newsUserAgent,
+		"Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+		"Accept-Language": "zh-CN,zh;q=0.9",
+		"Referer":         base + "/",
+	}, 7*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	return parseEventSearchHTML(string(body), base), nil
+}
+
+// parseEventSearchHTML 提取东方演出网搜索结果页中「近期相关演出」「最新审批公示动态」「相关资讯」三个区块。
+func parseEventSearchHTML(page, baseURL string) []ActivityItem {
+	doc, err := xhtml.Parse(strings.NewReader(page))
+	if err != nil {
+		return nil
+	}
+	var items []ActivityItem
+	if sec := findNodeByID(doc, "search-projects"); sec != nil {
+		for _, art := range findAllNodes(sec, func(n *xhtml.Node) bool {
+			return n.Type == xhtml.ElementNode && strings.EqualFold(n.Data, "article") && nodeHasClass(n, "sd-show")
+		}) {
+			if it, ok := extractShowItem(art, baseURL); ok {
+				items = appendUniqueActivity(items, it)
+			}
+		}
+	}
+	if sec := findNodeByID(doc, "search-upcoming-notices"); sec != nil {
+		for _, art := range findAllNodes(sec, func(n *xhtml.Node) bool {
+			return n.Type == xhtml.ElementNode && strings.EqualFold(n.Data, "article")
+		}) {
+			if it, ok := extractNoticeItem(art, baseURL); ok {
+				items = appendUniqueActivity(items, it)
+			}
+		}
+	}
+	if sec := findNodeByID(doc, "search-articles"); sec != nil {
+		for _, art := range findAllNodes(sec, func(n *xhtml.Node) bool {
+			return n.Type == xhtml.ElementNode && strings.EqualFold(n.Data, "article") && nodeHasClass(n, "sd-news")
+		}) {
+			if it, ok := extractEventNewsItem(art, baseURL); ok {
+				items = appendUniqueActivity(items, it)
+			}
+		}
+	}
+	if len(items) > 20 {
+		items = items[:20]
+	}
+	return items
+}
+
+func extractShowItem(art *xhtml.Node, baseURL string) (ActivityItem, bool) {
+	h3 := findFirstNode(art, func(n *xhtml.Node) bool {
+		return n.Type == xhtml.ElementNode && strings.EqualFold(n.Data, "h3")
+	})
+	a := findFirstNode(h3, func(n *xhtml.Node) bool {
+		return n.Type == xhtml.ElementNode && strings.EqualFold(n.Data, "a") && attrVal(n, "href") != ""
+	})
+	if a == nil {
+		return ActivityItem{}, false
+	}
+	title := cleanText(nodeText(a))
+	link, err := resolveExternalURL(attrVal(a, "href"), baseURL)
+	if title == "" || err != nil {
+		return ActivityItem{}, false
+	}
+	date, endDate := "", ""
+	if tm := findFirstNode(art, func(n *xhtml.Node) bool {
+		return n.Type == xhtml.ElementNode && strings.EqualFold(n.Data, "time")
+	}); tm != nil {
+		raw := strings.TrimSpace(attrVal(tm, "datetime")) + " " + nodeText(tm)
+		date, endDate = parseDateRange(raw)
+	}
+	if date == "" {
+		return ActivityItem{}, false
+	}
+	city := nodeText(findFirstNode(art, func(n *xhtml.Node) bool { return nodeHasClass(n, "sd-city") }))
+	state := nodeText(findFirstNode(art, func(n *xhtml.Node) bool { return nodeHasClass(n, "sd-state") }))
+	venue := nodeText(findFirstNode(art, func(n *xhtml.Node) bool {
+		return n.Type == xhtml.ElementNode && strings.EqualFold(n.Data, "p") && nodeHasClass(n, "sd-place")
+	}))
+	price := nodeText(findFirstNode(art, func(n *xhtml.Node) bool { return nodeHasClass(n, "sd-price") }))
+
+	var meta []string
+	if s := formatDateRange(date, endDate); s != "" {
+		meta = append(meta, s)
+	}
+	if city != "" {
+		meta = append(meta, city)
+	}
+	if state != "" {
+		meta = append(meta, state)
+	}
+	var sum []string
+	if venue != "" {
+		sum = append(sum, "场馆："+venue)
+	}
+	if price != "" {
+		sum = append(sum, "票价："+price)
+	}
+	return ActivityItem{
+		Title:   truncateRunes(title, 120),
+		URL:     link,
+		Source:  "东方演出网",
+		Time:    strings.Join(meta, " · "),
+		Summary: strings.Join(sum, " · "),
+		Kind:    activityKindEvent,
+		Date:    date,
+		EndDate: endDate,
+	}, true
+}
+
+func extractNoticeItem(art *xhtml.Node, baseURL string) (ActivityItem, bool) {
+	h3 := findFirstNode(art, func(n *xhtml.Node) bool {
+		return n.Type == xhtml.ElementNode && strings.EqualFold(n.Data, "h3")
+	})
+	a := findFirstNode(h3, func(n *xhtml.Node) bool {
+		return n.Type == xhtml.ElementNode && strings.EqualFold(n.Data, "a") && attrVal(n, "href") != ""
+	})
+	if a == nil {
+		return ActivityItem{}, false
+	}
+	title := cleanText(nodeText(a))
+	link, err := resolveExternalURL(attrVal(a, "href"), baseURL)
+	if title == "" || err != nil {
+		return ActivityItem{}, false
+	}
+	status, city, dateText := "", "", ""
+	for _, span := range findAllNodes(art, func(n *xhtml.Node) bool {
+		return n.Type == xhtml.ElementNode && strings.EqualFold(n.Data, "span")
+	}) {
+		t := nodeText(span)
+		if t == "" {
+			continue
+		}
+		if strings.Contains(t, "批文") {
+			status = t
+		} else if strings.Contains(t, "拟演") {
+			dateText = t
+		} else if d, _ := parseDateRange(t); d != "" {
+			dateText = t
+		} else if city == "" && utf8.RuneCountInString(t) <= 12 && !strings.Contains(t, "查看") {
+			city = t
+		}
+	}
+	date, endDate := parseDateRange(dateText)
+	if date == "" {
+		date, endDate = parseDateRange(nodeText(art))
+	}
+	if date == "" {
+		return ActivityItem{}, false
+	}
+	if status == "" {
+		status = "批文已公示"
+	}
+	venue := ""
+	if p := findFirstNode(art, func(n *xhtml.Node) bool {
+		return n.Type == xhtml.ElementNode && strings.EqualFold(n.Data, "p")
+	}); p != nil {
+		venue = nodeText(p)
+	}
+	var meta []string
+	meta = append(meta, status)
+	if city != "" {
+		meta = append(meta, city)
+	}
+	if dateText != "" {
+		meta = append(meta, dateText)
+	} else {
+		meta = append(meta, "拟演 "+formatDateRange(date, endDate))
+	}
+	summary := ""
+	if venue != "" {
+		summary = "场馆：" + venue
+	}
+	return ActivityItem{
+		Title:   truncateRunes(title, 120),
+		URL:     link,
+		Source:  "东方演出网",
+		Time:    strings.Join(meta, " · "),
+		Summary: summary,
+		Kind:    activityKindNotice,
+		Date:    date,
+		EndDate: endDate,
+	}, true
+}
+
+func extractEventNewsItem(art *xhtml.Node, baseURL string) (ActivityItem, bool) {
+	h3 := findFirstNode(art, func(n *xhtml.Node) bool {
+		return n.Type == xhtml.ElementNode && strings.EqualFold(n.Data, "h3")
+	})
+	a := findFirstNode(h3, func(n *xhtml.Node) bool {
+		return n.Type == xhtml.ElementNode && strings.EqualFold(n.Data, "a") && attrVal(n, "href") != ""
+	})
+	if a == nil {
+		return ActivityItem{}, false
+	}
+	title := cleanText(nodeText(a))
+	link, err := resolveExternalURL(attrVal(a, "href"), baseURL)
+	if title == "" || err != nil {
+		return ActivityItem{}, false
+	}
+	metaText := nodeText(art)
+	date := ""
+	if m := regexp.MustCompile(`发布\s*(\d{4}-\d{2}-\d{2})`).FindStringSubmatch(metaText); m != nil {
+		date = m[1]
+	} else if m := regexp.MustCompile(`更新于\s*(\d{4}-\d{2}-\d{2})`).FindStringSubmatch(metaText); m != nil {
+		date = m[1]
+	} else if tm := findFirstNode(art, func(n *xhtml.Node) bool {
+		return n.Type == xhtml.ElementNode && strings.EqualFold(n.Data, "time")
+	}); tm != nil {
+		date, _ = parseDateRange(attrVal(tm, "datetime"))
+	}
+	if date == "" {
+		return ActivityItem{}, false
+	}
+	return ActivityItem{
+		Title:  truncateRunes(title, 120),
+		URL:    link,
+		Source: "东方演出网",
+		Time:   date,
+		Kind:   activityKindEventNews,
+		Date:   date,
+	}, true
+}
+
+func parseDateRange(raw string) (string, string) {
+	re := regexp.MustCompile(`\d{4}-\d{2}-\d{2}`)
+	found := re.FindAllString(raw, -1)
+	if len(found) == 0 {
+		return "", ""
+	}
+	valid := make([]string, 0, len(found))
+	for _, d := range found {
+		if _, err := time.ParseInLocation("2006-01-02", d, newsCST); err == nil {
+			valid = append(valid, d)
+		}
+	}
+	if len(valid) == 0 {
+		return "", ""
+	}
+	start := valid[0]
+	end := ""
+	if len(valid) > 1 && valid[len(valid)-1] != start {
+		end = valid[len(valid)-1]
+	}
+	return start, end
+}
+
+func formatDateRange(date, endDate string) string {
+	if date == "" {
+		return ""
+	}
+	if endDate != "" && endDate != date {
+		return date + " ~ " + endDate
+	}
+	return date
+}
+
+func findNodeByID(root *xhtml.Node, id string) *xhtml.Node {
+	return findFirstNode(root, func(n *xhtml.Node) bool {
+		return n.Type == xhtml.ElementNode && attrVal(n, "id") == id
+	})
+}
+
+func findAllNodes(root *xhtml.Node, match func(*xhtml.Node) bool) []*xhtml.Node {
+	var out []*xhtml.Node
+	var walk func(*xhtml.Node)
+	walk = func(n *xhtml.Node) {
+		if match(n) {
+			out = append(out, n)
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(root)
+	return out
+}
+
 // ---------- 近期作品（网易云音乐）----------
 
 type neAlbumsResp struct {
@@ -1311,6 +1740,9 @@ func findFirstNode(root *xhtml.Node, match func(*xhtml.Node) bool) *xhtml.Node {
 }
 
 func nodeText(root *xhtml.Node) string {
+	if root == nil {
+		return ""
+	}
 	var b strings.Builder
 	var walk func(*xhtml.Node)
 	walk = func(n *xhtml.Node) {

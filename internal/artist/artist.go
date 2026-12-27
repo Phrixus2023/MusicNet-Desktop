@@ -66,12 +66,13 @@ type Service struct {
 	neBase        string
 	newsBase      string
 	baiduNewsBase string
+	eventBase     string
 }
 
 const (
 	defaultMBBase = "https://musicbrainz.org/ws/2"
 	defaultNEBase = "https://music.163.com/api"
-	mbUserAgent   = "MusicNet-Desktop/0.1.79 (https://github.com/Phrixus2023/MusicNet-Desktop)"
+	mbUserAgent   = "MusicNet-Desktop/0.1.80 (https://github.com/Phrixus2023/MusicNet-Desktop)"
 )
 
 // Open 打开（或创建）数据目录下的歌手主页缓存。
@@ -94,6 +95,7 @@ func Open(dataDir string, logf func(format string, args ...any)) (*Service, erro
 		neBase:             defaultNEBase,
 		newsBase:           defaultNewsBase,
 		baiduNewsBase:      defaultBaiduNewsBase,
+		eventBase:          defaultEventBase,
 	}
 	if b, err := os.ReadFile(s.path); err == nil && len(b) > 0 {
 		var f storedFile
@@ -108,10 +110,11 @@ func Open(dataDir string, logf func(format string, args ...any)) (*Service, erro
 			// 旧版缓存的资讯未做歌手名/同名人物过滤：原地清理并写回新版本，避免升级后旧垃圾内容再展示 30 分钟。
 			if f.Version < activityCacheVersion {
 				now := s.now()
+				ttlSec := int64(s.activityTTL / time.Second)
 				for _, act := range s.activities {
 					if act != nil {
 						before := len(act.News)
-						act.News = filterNewsForArtist(act.Name, act.News)
+						act.News = filterActivityItemsForArtist(act.Name, act.News)
 						relevanceDropped := len(act.News) != before
 						// 资讯只保留当天及最近一周；单纯因时间过旧被裁掉的条目无需立刻重抓全部歌手。
 						act.News = filterRecentNews(act.News, now)
@@ -131,6 +134,16 @@ func Open(dataDir string, logf func(format string, args ...any)) (*Service, erro
 						// 或旧版两字中文姓名改用了「姓名 + 歌手」查询：标记为过期，下次自动重抓。
 						if relevanceDropped || badReleaseDate || (f.Version < 3 && isShortHanName(act.Name)) {
 							act.UpdatedAt = 0
+						} else if f.Version < 9 && act.UpdatedAt > 0 {
+							// 首次接入演出聚合源时，按名称分散在未来 5–29 分钟内逐步回补，
+							// 保留旧资讯可见并避免升级瞬间对全部缓存歌手集中重抓触发第三方限流。
+							slot := 0
+							for _, r := range act.Name {
+								slot = (slot*31 + int(r)) % 25
+							}
+							delay := int64(300 + slot*60)
+							act.UpdatedAt = now.Unix() - ttlSec + delay
+							act.Partial = false
 						}
 					}
 				}

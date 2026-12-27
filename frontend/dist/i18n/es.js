@@ -600,5 +600,7 @@ window.I18N_DICTS.es = {
   "抖音": "Douyin",
   "小红书": "Xiaohongshu",
   "主页": "Página principal",
-  "YouTube 频道": "Canal de YouTube"
+  "YouTube 频道": "Canal de YouTube",
+  "演出": "Concierto",
+  "批文": "Aprobación"
 };

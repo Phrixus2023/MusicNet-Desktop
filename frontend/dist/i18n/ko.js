@@ -600,5 +600,7 @@ window.I18N_DICTS.ko = {
   "抖音": "Douyin",
   "小红书": "Xiaohongshu",
   "主页": "홈페이지",
-  "YouTube 频道": "YouTube 채널"
+  "YouTube 频道": "YouTube 채널",
+  "演出": "공연",
+  "批文": "승인"
 };

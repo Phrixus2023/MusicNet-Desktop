@@ -117,6 +117,7 @@ func TestActivitySourcesCacheAndPersist(t *testing.T) {
 	s.newsBase = srv.URL + "/ns"
 	s.neBase = srv.URL
 	s.baiduNewsBase = srv.URL + "/baidu"
+	s.eventBase = ""
 	s.client = srv.Client()
 
 	act := s.Activity(context.Background(), "周杰伦 / 费玉清", false)
@@ -187,6 +188,7 @@ func TestActivityFallsBackToBaiduAndPartial(t *testing.T) {
 	s.newsBase = srv.URL + "/ns"
 	s.baiduNewsBase = srv.URL + "/baidu"
 	s.neBase = srv.URL
+	s.eventBase = ""
 	s.client = srv.Client()
 
 	act := s.Activity(context.Background(), "周杰伦", false)
@@ -224,6 +226,7 @@ func TestActivitiesConcurrentAndDedupe(t *testing.T) {
 	s.newsBase = srv.URL + "/ns"
 	s.baiduNewsBase = srv.URL + "/baidu"
 	s.neBase = srv.URL
+	s.eventBase = ""
 	s.client = srv.Client()
 
 	acts := s.Activities(context.Background(), []string{"周杰伦 / 费玉清", "Radiohead", "周杰伦"}, false, 2)
@@ -385,6 +388,7 @@ func TestShortNameSearchesWithSingerContext(t *testing.T) {
 	s.newsBase = srv.URL + "/ns"
 	s.baiduNewsBase = srv.URL + "/baidu"
 	s.neBase = srv.URL
+	s.eventBase = ""
 	s.client = srv.Client()
 
 	act := s.Activity(context.Background(), "李昊", false)
@@ -623,5 +627,126 @@ func TestReleaseDatePre2001Milliseconds(t *testing.T) {
 		if got := releaseDate(c.ts); got != c.want {
 			t.Errorf("%s: got %q want %q", c.name, got, c.want)
 		}
+	}
+}
+
+func TestParseEventSearchHTML(t *testing.T) {
+	const page = `<html><body>
+<section id="search-projects">
+<article class="sd-show">
+  <h3><a href="https://www.df962388.com/yanchu/450201.html"><mark>周杰伦</mark>世界巡回演唱会</a></h3>
+  <div class="sd-meta"><time datetime="2027-04-09">2027-04-09 ~ 2027-04-11</time><span class="sd-city">武汉</span><span class="sd-state">未开演</span></div>
+  <p class="sd-place"><span>武汉体育中心主体育场</span></p>
+  <span class="sd-price"><small>¥</small>580–2380</span>
+</article>
+</section>
+<section id="search-upcoming-notices">
+<article>
+  <span>批文已公示</span><span>福州市</span><span>拟演 2027-03-26 至 2027-03-28</span>
+  <h3><a href="https://www.df962388.com/swyc/413139.html">幸福 福州 嘉年华2027 周杰伦巡回演唱会</a></h3>
+  <p>福州海峡奥林匹克体育中心体育场</p>
+</article>
+</section>
+<section id="search-articles">
+<article class="sd-news">
+  <h3><a href="https://www.df962388.com/news/464878.html"><mark>周杰伦</mark>2026-2027嘉年华巡回演唱会定档时间表</a></h3>
+  <div class="sd-news-meta"><span>演出资讯</span><span>发布 2026-12-25</span><time datetime="2026-12-26T10:00:00+08:00">2026-12-26</time></div>
+</article>
+</section>
+</body></html>`
+	items := parseEventSearchHTML(page, "https://www.df962388.com")
+	if len(items) != 3 {
+		t.Fatalf("items = %d: %+v", len(items), items)
+	}
+	if items[0].Kind != activityKindEvent || items[0].Date != "2027-04-09" || items[0].EndDate != "2027-04-11" || !strings.Contains(items[0].Time, "武汉") || !strings.Contains(items[0].Summary, "体育场") || !strings.Contains(items[0].Title, "周杰伦") {
+		t.Fatalf("show item = %+v", items[0])
+	}
+	if items[1].Kind != activityKindNotice || items[1].Date != "2027-03-26" || items[1].EndDate != "2027-03-28" || !strings.Contains(items[1].Time, "福州市") {
+		t.Fatalf("notice item = %+v", items[1])
+	}
+	if items[2].Kind != activityKindEventNews || items[2].Date != "2026-12-25" || !strings.Contains(items[2].Title, "周杰伦") {
+		t.Fatalf("event news item = %+v", items[2])
+	}
+}
+
+func TestFilterRecentNewsKeepsUpcomingEvents(t *testing.T) {
+	now := time.Date(2026, 12, 27, 13, 0, 0, 0, newsCST)
+	items := []ActivityItem{
+		{Title: "未来演出", Kind: activityKindEvent, Date: "2027-04-09", EndDate: "2027-04-11", Time: "2027-04-09 ~ 2027-04-11"},
+		{Title: "今天演出", Kind: activityKindEvent, Date: "2026-12-27", Time: "2026-12-27"},
+		{Title: "昨天结束的演出", Kind: activityKindEvent, Date: "2026-12-26", EndDate: "2026-12-26", Time: "2026-12-26"},
+		{Title: "未来批文", Kind: activityKindNotice, Date: "2027-03-26", Time: "拟演 2027-03-26"},
+		{Title: "过期演出资讯", Kind: activityKindEventNews, Time: "2026-12-01", Date: "2026-12-01"},
+		{Title: "近期演出资讯", Kind: activityKindEventNews, Time: "2026-12-25", Date: "2026-12-25"},
+	}
+	got := filterRecentNews(items, now)
+	if len(got) != 4 {
+		t.Fatalf("filtered = %+v", got)
+	}
+	for _, it := range got {
+		if it.Title == "昨天结束的演出" || it.Title == "过期演出资讯" {
+			t.Fatalf("stale item kept: %+v", got)
+		}
+	}
+	filtered := filterActivityItemsForArtist("周杰伦", []ActivityItem{
+		{Title: "周杰伦世界巡回演唱会", Kind: activityKindEvent},
+		{Title: "无关歌手演唱会", Kind: activityKindEvent},
+	})
+	if len(filtered) != 1 || filtered[0].Title != "周杰伦世界巡回演唱会" {
+		t.Fatalf("event name filter = %+v", filtered)
+	}
+}
+
+func TestLiveEventNews(t *testing.T) {
+	if os.Getenv("MUSICNET_LIVE_TEST") != "1" {
+		t.Skip("set MUSICNET_LIVE_TEST=1 to run live event news test")
+	}
+	s, err := Open(t.TempDir(), t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := s.fetchEventNews(context.Background(), "周杰伦")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("event items=%d", len(items))
+	for i, it := range items {
+		if i >= 8 {
+			break
+		}
+		t.Logf("[%d] kind=%s title=%s time=%s date=%s~%s source=%s summary=%s url=%s", i, it.Kind, it.Title, it.Time, it.Date, it.EndDate, it.Source, it.Summary, it.URL)
+	}
+}
+
+func TestFetchNewsKeepsEventItemsWhenGeneralSourcesFail(t *testing.T) {
+	const eventPage = `<html><body><section id="search-projects"><article class="sd-show"><h3><a href="/yanchu/1.html">周杰伦世界巡回演唱会</a></h3><time datetime="2027-04-09">2027-04-09</time><span class="sd-city">武汉</span><span class="sd-state">未开演</span><p class="sd-place">体育中心</p></article></section></body></html>`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ns":
+			http.Error(w, "blocked", http.StatusForbidden)
+		case "/baidu":
+			http.Error(w, "verify", http.StatusForbidden)
+		case "/event/search":
+			_, _ = w.Write([]byte(eventPage))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	s, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.now = func() time.Time { return time.Date(2026, 12, 27, 13, 0, 0, 0, newsCST) }
+	s.newsBase = srv.URL + "/ns"
+	s.baiduNewsBase = srv.URL + "/baidu"
+	s.eventBase = srv.URL + "/event"
+	s.client = srv.Client()
+	items, err := s.fetchNews(context.Background(), "周杰伦")
+	if err == nil {
+		t.Fatal("expected general source error to be reported")
+	}
+	if len(items) != 1 || items[0].Kind != activityKindEvent || items[0].Date != "2027-04-09" {
+		t.Fatalf("event items should survive general source failure: %+v", items)
 	}
 }

@@ -1170,7 +1170,17 @@
         releases.push({ ...r, artist: name, avatar });
       });
     });
-    news.sort((x, y) => (y._ts - x._ts) || (x._ord - y._ord));
+    const newsRank = (n) => (n && n.kind === 'event' ? 0 : n && n.kind === 'notice' ? 1 : 2);
+    news.sort((x, y) => {
+      const rx = newsRank(x), ry = newsRank(y);
+      if (rx !== ry) return rx - ry;
+      if (rx < 2) {
+        const d = String(x.date || '').localeCompare(String(y.date || ''));
+        if (d) return d;
+        return x._ord - y._ord;
+      }
+      return (y._ts - x._ts) || (x._ord - y._ord);
+    });
     releases.sort((x, y) => String(y.date || '').localeCompare(String(x.date || '')));
     return { artists, news, releases };
   }
@@ -1196,7 +1206,7 @@
   function feedArtistContentSig(a) {
     const pick = (arr, keys) => (Array.isArray(arr) ? arr : []).map((it) => keys.map((k) => (it && it[k] != null ? it[k] : '')));
     return JSON.stringify([
-      pick(a && a.news, ['title', 'url', 'source', 'time', 'summary']),
+      pick(a && a.news, ['title', 'url', 'source', 'time', 'summary', 'kind', 'date', 'end_date']),
       pick(a && a.releases, ['title', 'url', 'cover', 'date', 'tracks']),
     ]);
   }
@@ -1261,7 +1271,15 @@
   }
 
   function feedNewsKey(n) {
-    return 'n|' + (n.url || '') + '|' + (n.title || '') + '|' + (n.artist || '');
+    return 'n|' + (n.url || '') + '|' + (n.title || '') + '|' + (n.artist || '') + '|' + (n.kind || '') + '|' + (n.date || '') + '|' + (n.end_date || '');
+  }
+
+  function feedKindBadge(n) {
+    const kind = n && n.kind;
+    if (kind === 'event') return `<span class="feed-kind-badge kind-event">${esc(T('演出'))}</span>`;
+    if (kind === 'notice') return `<span class="feed-kind-badge kind-notice">${esc(T('批文'))}</span>`;
+    if (kind === 'event_news') return `<span class="feed-kind-badge kind-event-news">${esc(T('演出'))}</span>`;
+    return '';
   }
 
   function feedReleaseKey(r) {
@@ -1273,7 +1291,7 @@
     return `<div class="feed-item feed-news-item" data-feed-key="${esc(feedNewsKey(n))}">
       <div class="feed-item-head">${feedArtistBtn(n.artist, n.avatar)}${meta ? `<span class="feed-item-meta">${meta}</span>` : ''}</div>
       <button type="button" class="feed-item-main" data-act="feed-open-url" data-url="${esc(n.url)}" title="${esc(n.url)}">
-        <span class="feed-item-title">${esc(n.title)}</span>
+        <span class="feed-item-title">${feedKindBadge(n)}${esc(n.title)}</span>
         ${n.summary ? `<span class="feed-item-summary">${esc(n.summary)}</span>` : ''}
       </button>
     </div>`;
@@ -4453,7 +4471,7 @@
         const newsRows = news.map((n) => {
           const meta = [n.source, n.time].filter(Boolean).map((x) => esc(x)).join(' · ');
           return `<button class="artist-news-item" data-act="modal-open-url" data-url="${esc(n.url)}" title="${esc(n.url)}">
-            <div class="artist-news-title">${esc(n.title)}</div>
+            <div class="artist-news-title">${feedKindBadge(n)}${esc(n.title)}</div>
             ${meta ? `<div class="artist-news-meta">${meta}</div>` : ''}
             ${n.summary ? `<div class="artist-news-summary">${esc(n.summary)}</div>` : ''}
           </button>`;
