@@ -951,14 +951,25 @@ func (s *Service) fetchUpdateManifest(peerID string, dial bool) (*UpdateManifest
 	if err != nil {
 		return nil, fmt.Errorf("节点公钥无效: %w", err)
 	}
-	if dial && s.node.SessionState(peerID) != "alive" {
-		if err := s.dialCard(card, 5*time.Second); err != nil {
-			return nil, fmt.Errorf("连接节点失败: %w", err)
+	if dial {
+		if s.node.SessionState(peerID) == "alive" {
+			if err := s.br.Ping(peerID, time.Second); err != nil {
+				s.node.MarkSessionDead(peerID)
+			}
+		}
+		if s.node.SessionState(peerID) != "alive" {
+			if err := s.dialCard(card, 5*time.Second); err != nil {
+				return nil, fmt.Errorf("连接节点失败: %w", err)
+			}
 		}
 	}
 	rawPtr, err := s.fetchKeyFor(peerID, true)(updateKey(peerID))
 	if err != nil {
-		return nil, errors.New("节点尚未发布更新包")
+		// 对端明确回复“没有”才是尚未发布；网络/会话失败要作为错误返回，不能再伪装成未发布导致检查更新静默无提示。
+		if strings.Contains(err.Error(), "对端没有") {
+			return nil, errors.New("节点尚未发布更新包")
+		}
+		return nil, fmt.Errorf("读取更新指针失败: %w", err)
 	}
 	var ptr catalogPointer
 	if err := json.Unmarshal(rawPtr, &ptr); err != nil || ptr.Node != peerID || !isHex64(ptr.Hash) || ptr.Size <= 0 || ptr.Size > maxUpdateManifestBytes {

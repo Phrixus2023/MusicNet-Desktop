@@ -1063,7 +1063,14 @@ func (s *Service) keepaliveLoop() {
 			s.mu.Unlock()
 			for _, id := range ids {
 				if s.node.SessionState(id) == "alive" {
-					go func(id string) { _ = s.br.Ping(id, 2*time.Second) }(id)
+					go func(id string) {
+						if err := s.br.Ping(id, 2*time.Second); err != nil {
+							// 对端重启后旧会话可能还停留在 alive 状态，必须标记失效并重连，
+							// 否则后续取更新清单/目录会一直走坏会话并失败。
+							s.node.MarkSessionDead(id)
+							s.connect(id)
+						}
+					}(id)
 				} else {
 					go s.connect(id)
 				}
