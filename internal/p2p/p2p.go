@@ -47,6 +47,7 @@ import (
 	"yaocore/node/meeting"
 	nodepkg "yaocore/node/node"
 
+	"musicnet/internal/artist"
 	"musicnet/internal/cache"
 	"musicnet/internal/model"
 )
@@ -180,6 +181,9 @@ type Config struct {
 	// LocalPlaylists 返回本机当前要公开分享的歌单快照（由上层从本地曲库读取）；
 	// 为 nil 时不发布歌单索引。
 	LocalPlaylists func() ([]SharedPlaylist, error)
+	// LocalActivities 返回本机收藏/列表相关歌手中已缓存的动态（由上层从本地动态缓存读取）；
+	// 为 nil 时不发布动态快照。
+	LocalActivities func() []artist.Activity
 }
 
 // Peer 是对外展示的节点视图。
@@ -275,6 +279,9 @@ type peerState struct {
 	playlists  *PlaylistSnapshot
 	plAt       time.Time
 	plErr      string
+	activities *ActivitySnapshot
+	actAt      time.Time
+	actErr     string
 	dialing    bool
 	failCount  int
 }
@@ -324,11 +331,15 @@ type Service struct {
 	publishing     bool
 	seeding        bool
 
-	publishMu   sync.Mutex
-	plPublishMu sync.Mutex
-	pubCh       chan struct{}
-	pubListCh   chan struct{}
-	closed      chan struct{}
+	publishMu    sync.Mutex
+	plPublishMu  sync.Mutex
+	actPublishMu sync.Mutex
+	actLastHash  string
+	actLastAt    time.Time
+	pubCh        chan struct{}
+	pubListCh    chan struct{}
+	actPubCh     chan struct{}
+	closed       chan struct{}
 	closeOnce   sync.Once
 	stopMDNS    func()
 
@@ -471,6 +482,7 @@ func New(cfg Config, id *identity.Identity) (*Service, error) {
 		nowShare:         true,
 		pubCh:            make(chan struct{}, 1),
 		pubListCh:        make(chan struct{}, 1),
+		actPubCh:         make(chan struct{}, 1),
 		closed:           make(chan struct{}),
 		serveKeys:        map[string]serveKeyTarget{},
 		pendingServes:    map[string]*pendingServe{},
@@ -516,6 +528,7 @@ func New(cfg Config, id *identity.Identity) (*Service, error) {
 	go s.keepaliveLoop()
 	go s.publishWorker()
 	go s.publishPlaylistWorker()
+	go s.publishActivityWorker()
 	// 立即拨一次已保存的对端（中继节点不主动拨号）。
 	if !cfg.RelayOnly {
 		s.mu.Lock()

@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -58,6 +60,205 @@ type storedActivityFile struct {
 const activityCacheVersion = 3
 
 const (
+	maxMergedNewsItems     = 20
+	maxMergedReleaseItems  = 12
+)
+
+// ActivityNameKey 返回跨节点匹配歌手动态用的规范化键（去合作歌手、忽略大小写/标点并折叠常见繁体字）。
+func ActivityNameKey(name string) string {
+	return normName(foldName(CleanName(name)))
+}
+
+// mergeActivityData 合并同一歌手来自不同节点/时间的动态：资讯按链接或标题去重，作品按链接或标题+日期去重，
+// 以更新时间较新的一份为主，较旧的一份用于补齐（最多 20 条资讯 / 12 张作品）。
+func mergeActivityData(a, b Activity) Activity {
+	primary, secondary := a, b
+	if b.UpdatedAt > a.UpdatedAt {
+		primary, secondary = b, a
+	}
+	out := copyActivity(&primary)
+	out.News = mergeActivityNews(primary.News, secondary.News)
+	out.Releases = mergeActivityReleases(primary.Releases, secondary.Releases)
+	if out.Avatar == "" {
+		out.Avatar = secondary.Avatar
+	}
+	if secondary.UpdatedAt > out.UpdatedAt {
+		out.UpdatedAt = secondary.UpdatedAt
+	}
+	return out
+}
+
+func activityNewsKey(it ActivityItem) string {
+	if u := strings.ToLower(strings.TrimSpace(it.URL)); u != "" {
+		return "url:" + u
+	}
+	if t := ActivityNameKey(it.Title); t != "" {
+		return "title:" + t
+	}
+	return ""
+}
+
+func mergeActivityNews(primary, secondary []ActivityItem) []ActivityItem {
+	out := make([]ActivityItem, 0, len(primary)+len(secondary))
+	seen := map[string]bool{}
+	appendList := func(items []ActivityItem) {
+		for _, it := range items {
+			if len(out) >= maxMergedNewsItems {
+				return
+			}
+			key := activityNewsKey(it)
+			if key == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, it)
+		}
+	}
+	appendList(primary)
+	appendList(secondary)
+	return out
+}
+
+func activityReleaseKey(it ReleaseItem) string {
+	if u := strings.ToLower(strings.TrimSpace(it.URL)); u != "" {
+		return "url:" + u
+	}
+	if t := ActivityNameKey(it.Title); t != "" {
+		return "title:" + t + "|" + strings.TrimSpace(it.Date)
+	}
+	return ""
+}
+
+func mergeActivityReleases(primary, secondary []ReleaseItem) []ReleaseItem {
+	out := make([]ReleaseItem, 0, len(primary)+len(secondary))
+	seen := map[string]bool{}
+	appendList := func(items []ReleaseItem) {
+		for _, it := range items {
+			if len(out) >= maxMergedReleaseItems {
+				return
+			}
+			key := activityReleaseKey(it)
+			if key == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, it)
+		}
+	}
+	appendList(primary)
+	appendList(secondary)
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Date > out[j].Date })
+	return out
+}
+
+// activityEntryLocked 按规范化键查找缓存；直接键未命中时再按繁简折叠键扫描，
+// 避免「周杰倫」与「周杰伦」在合并远端动态后各存一份。调用方需持有 s.mu。
+func (s *Service) activityEntryLocked(name string) (string, *Activity) {
+	key := normName(name)
+	if key == "" {
+		key = name
+	}
+	if a := s.activities[key]; a != nil {
+		return key, a
+	}
+	fold := ActivityNameKey(name)
+	if fold == "" {
+		return key, nil
+	}
+	for k, a := range s.activities {
+		if a != nil && ActivityNameKey(k) == fold {
+			return k, a
+		}
+	}
+	return key, nil
+}
+
+// CachedActivities 返回指定歌手中已经缓存在本机的动态（不触发网络请求），按更新时间从新到旧排序。
+// 供 P2P 发布「动态」快照使用：只分享收藏/歌单相关歌手的缓存，不暴露其它随手查看过的歌手。
+func (s *Service) CachedActivities(names []string) []Activity {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seen := map[string]bool{}
+	out := make([]Activity, 0, len(names))
+	for _, raw := range names {
+		name := CleanName(raw)
+		if name == "" {
+			continue
+		}
+		_, a := s.activityEntryLocked(name)
+		if a == nil || (len(a.News) == 0 && len(a.Releases) == 0 && strings.TrimSpace(a.Avatar) == "") {
+			continue
+		}
+		dedupeKey := ActivityNameKey(name)
+		if dedupeKey == "" {
+			dedupeKey = normName(name)
+		}
+		if seen[dedupeKey] {
+			continue
+		}
+		seen[dedupeKey] = true
+		cp := copyActivity(a)
+		cp.Name = name
+		out = append(out, cp)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].UpdatedAt != out[j].UpdatedAt {
+			return out[i].UpdatedAt > out[j].UpdatedAt
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+// ImportRemote 把其他在线节点分享的同名歌手动态合并进本机缓存并落盘，返回是否有变化。
+// 若合并后仍处于 30 分钟有效期内，后续 Activity/Activities 会直接命中缓存，避免重复请求外部资讯源；
+// 若远程数据已过期，只作为本机抓取失败时的兜底内容保留。
+func (s *Service) ImportRemote(remotes []Activity) bool {
+	if len(remotes) == 0 {
+		return false
+	}
+	s.mu.Lock()
+	changed := false
+	for _, r := range remotes {
+		name := CleanName(r.Name)
+		if name == "" || (len(r.News) == 0 && len(r.Releases) == 0 && strings.TrimSpace(r.Avatar) == "") {
+			continue
+		}
+		r.Name = name
+		if r.News == nil {
+			r.News = []ActivityItem{}
+		}
+		if r.Releases == nil {
+			r.Releases = []ReleaseItem{}
+		}
+		key, old := s.activityEntryLocked(name)
+		if old != nil {
+			merged := mergeActivityData(*old, r)
+			// 保留本机已有的歌手显示名（例如本机列表里的简体名），避免被远端繁体/异体写法覆盖。
+			if strings.TrimSpace(old.Name) != "" {
+				merged.Name = old.Name
+			} else {
+				merged.Name = name
+			}
+			if reflect.DeepEqual(*old, merged) {
+				continue
+			}
+			s.activities[key] = &merged
+		} else {
+			cp := copyActivity(&r)
+			cp.Name = name
+			s.activities[key] = &cp
+		}
+		changed = true
+	}
+	if changed {
+		s.saveActivityLocked()
+	}
+	s.mu.Unlock()
+	return changed
+}
+
+const (
 	defaultNewsBase      = "https://news.so.com/ns"
 	defaultBaiduNewsBase = "https://www.baidu.com/s"
 	maxNewsItems         = 10
@@ -95,13 +296,9 @@ func (s *Service) Activity(ctx context.Context, rawName string, refresh bool) Ac
 	if name == "" {
 		return Activity{News: []ActivityItem{}, Releases: []ReleaseItem{}}
 	}
-	key := normName(name)
-	if key == "" {
-		key = name
-	}
 
 	s.mu.Lock()
-	cached := s.activities[key]
+	key, cached := s.activityEntryLocked(name)
 	ttl := s.activityTTL
 	if cached != nil && cached.Partial {
 		ttl = s.activityPartialTTL

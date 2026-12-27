@@ -31,6 +31,10 @@ type activityFeedResponse struct {
 	UpdatedAt     int64                `json:"updated_at"`
 	Partial       bool                 `json:"partial"`
 	RefreshedAt   int64                `json:"refreshed_at"`
+	// PeersShared 是本次汇总中实际贡献了相关歌手动态的在线节点数。
+	PeersShared int `json:"peers_shared,omitempty"`
+	// Warming 表示后台预热仍在进行，当前返回的是已缓存的快速快照。
+	Warming bool `json:"warming,omitempty"`
 }
 
 type feedArtistCount struct {
@@ -39,17 +43,31 @@ type feedArtistCount struct {
 }
 
 // handleActivityFeed 汇总「收藏歌曲 / 我的列表 / 收藏的歌单」中所有歌手的近期动态。
-// 逐个歌手复用 artist.Service 的 30 分钟本地缓存；refresh=1 时强制刷新。
+// 后台预热（启动后 3 秒、每 10 分钟、歌单变化后 3 秒）会提前填充缓存并发布给其他节点；
+// 预热进行中，本接口直接返回已缓存的快速快照，不再等待网络。refresh=1 时强制刷新。
 func (s *Server) handleActivityFeed(w http.ResponseWriter, r *http.Request) {
 	refresh := r.URL.Query().Get("refresh") == "1" || strings.EqualFold(r.URL.Query().Get("refresh"), "true")
-	inputs := s.collectFeedArtists(r.Context())
+	if !refresh && s.feedWarming.Load() {
+		writeJSON(w, http.StatusOK, s.cachedActivityFeed(r.Context()))
+		return
+	}
+	s.feedBuildMu.Lock()
+	resp := s.buildActivityFeedLocked(r.Context(), refresh, false)
+	s.feedBuildMu.Unlock()
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// cachedActivityFeed 在后台预热期间返回不触发任何网络请求的缓存快照。
+func (s *Server) cachedActivityFeed(ctx context.Context) activityFeedResponse {
 	resp := activityFeedResponse{
 		Artists:     []feedArtistActivity{},
 		RefreshedAt: time.Now().Unix(),
+		Warming:     true,
+		PeersShared: int(s.feedLastShared.Load()),
 	}
+	inputs := s.collectFeedArtists(ctx, false)
 	if len(inputs) == 0 {
-		writeJSON(w, http.StatusOK, resp)
-		return
+		return resp
 	}
 	names := make([]string, len(inputs))
 	for i, in := range inputs {
@@ -57,12 +75,60 @@ func (s *Server) handleActivityFeed(w http.ResponseWriter, r *http.Request) {
 	}
 	var acts []artist.Activity
 	if s.d.Artists != nil {
-		acts = s.d.Artists.Activities(r.Context(), names, refresh, 6)
+		acts = s.d.Artists.CachedActivities(names)
 	}
+	return fillFeedResponse(resp, inputs, acts)
+}
+
+// buildActivityFeedLocked 实际构建动态汇总。调用方需持有 feedBuildMu。
+// warm=true 表示后台预热：会合并在线节点分享的动态快照并抓取缺失/过期的歌手。
+func (s *Server) buildActivityFeedLocked(ctx context.Context, refresh, warm bool) activityFeedResponse {
+	inputs := s.collectFeedArtists(ctx, true)
+	resp := activityFeedResponse{
+		Artists:     []feedArtistActivity{},
+		RefreshedAt: time.Now().Unix(),
+	}
+	if len(inputs) == 0 {
+		return resp
+	}
+	names := make([]string, len(inputs))
 	for i, in := range inputs {
-		a := artist.Activity{Name: in.Name, News: []artist.ActivityItem{}, Releases: []artist.ReleaseItem{}}
-		if i < len(acts) {
-			a = acts[i]
+		names[i] = in.Name
+	}
+	if !refresh && s.d.P2P != nil {
+		pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		batch := s.d.P2P.RemoteActivities(pctx, names)
+		cancel()
+		if len(batch.Activities) > 0 && s.d.Artists != nil {
+			s.d.Artists.ImportRemote(batch.Activities)
+		}
+		resp.PeersShared = batch.Peers
+		s.feedLastShared.Store(int64(batch.Peers))
+	}
+	var acts []artist.Activity
+	if s.d.Artists != nil {
+		acts = s.d.Artists.Activities(ctx, names, refresh, 6)
+	}
+	resp = fillFeedResponse(resp, inputs, acts)
+	if s.d.P2P != nil && len(acts) > 0 && (warm || refresh) {
+		s.d.P2P.PublishActivitiesAsync()
+	}
+	return resp
+}
+
+// fillFeedResponse 按输入歌手顺序填充响应（CachedActivities 可能只返回部分歌手的缓存，因此按名字匹配）。
+func fillFeedResponse(resp activityFeedResponse, inputs []feedArtistCount, acts []artist.Activity) activityFeedResponse {
+	byName := make(map[string]artist.Activity, len(acts))
+	for _, a := range acts {
+		key := artist.ActivityNameKey(a.Name)
+		if key != "" {
+			byName[key] = a
+		}
+	}
+	for _, in := range inputs {
+		a, ok := byName[artist.ActivityNameKey(in.Name)]
+		if !ok {
+			a = artist.Activity{Name: in.Name, News: []artist.ActivityItem{}, Releases: []artist.ReleaseItem{}}
 		}
 		if a.Name == "" {
 			a.Name = in.Name
@@ -92,12 +158,93 @@ func (s *Server) handleActivityFeed(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	resp.TotalArtists = len(resp.Artists)
-	writeJSON(w, http.StatusOK, resp)
+	return resp
+}
+
+// StartActivityFeedWarm 启动动态后台预热循环：启动 3 秒后先预热一次，之后每 10 分钟一次，
+// 歌单/收藏变化时也会去抖（3 秒）触发一次。重复调用安全。
+func (s *Server) StartActivityFeedWarm() {
+	s.feedWarmOnce.Do(func() {
+		go s.activityFeedWarmLoop()
+	})
+}
+
+// WarmActivityFeedAsync 请求尽快预热一次动态（去抖 3 秒，异步）。
+func (s *Server) WarmActivityFeedAsync() {
+	if s == nil || s.feedWarmCh == nil {
+		return
+	}
+	select {
+	case s.feedWarmCh <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Server) activityFeedWarmLoop() {
+	initial := time.NewTimer(3 * time.Second)
+	tick := time.NewTicker(10 * time.Minute)
+	var debounce *time.Timer
+	var debounceC <-chan time.Time
+	defer initial.Stop()
+	defer tick.Stop()
+	for {
+		select {
+		case <-initial.C:
+			s.runActivityFeedWarm("启动")
+		case <-tick.C:
+			s.runActivityFeedWarm("定时")
+		case <-s.feedWarmCh:
+			if debounce == nil {
+				debounce = time.NewTimer(3 * time.Second)
+				debounceC = debounce.C
+			}
+		case <-debounceC:
+			if debounce != nil {
+				debounce.Stop()
+				debounce = nil
+				debounceC = nil
+			}
+			s.runActivityFeedWarm("歌单变化")
+		}
+	}
+}
+
+func (s *Server) runActivityFeedWarm(reason string) {
+	s.feedWarming.Store(true)
+	defer s.feedWarming.Store(false)
+	t0 := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
+	defer cancel()
+	s.feedBuildMu.Lock()
+	resp := s.buildActivityFeedLocked(ctx, false, true)
+	s.feedBuildMu.Unlock()
+	if s.d.Logf != nil {
+		s.d.Logf("[activity] 动态预热完成（%s）: 歌手=%d 资讯=%d 作品=%d 节点贡献=%d 耗时=%s",
+			reason, resp.TotalArtists, resp.TotalNews, resp.TotalReleases, resp.PeersShared, time.Since(t0).Round(time.Millisecond))
+	}
+}
+
+// LocalActivitySnapshot 返回本机收藏/列表相关歌手中已缓存的动态，供 P2P 发布动态快照使用；
+// 只读本地缓存，不触发任何网络请求。
+func (s *Server) LocalActivitySnapshot() []artist.Activity {
+	if s.d.Artists == nil {
+		return nil
+	}
+	inputs := s.collectFeedArtists(context.Background(), false)
+	if len(inputs) == 0 {
+		return nil
+	}
+	names := make([]string, len(inputs))
+	for i, in := range inputs {
+		names[i] = in.Name
+	}
+	return s.d.Artists.CachedActivities(names)
 }
 
 // collectFeedArtists 从收藏歌曲、我的列表、收藏的歌单中提取歌手并按出现歌曲数降序排列。
 // 一个歌手在同一首歌里只按第一主歌手计一次（例如「周杰伦 / 费玉清」记为「周杰伦」）。
-func (s *Server) collectFeedArtists(ctx context.Context) []feedArtistCount {
+// ensureItems=true 时为缺少曲目快照的收藏歌单补拉一次歌曲；后台预热/发布快照时用 false 保持纯本地快速读取。
+func (s *Server) collectFeedArtists(ctx context.Context, ensureItems bool) []feedArtistCount {
 	if s.d.Lib == nil {
 		return nil
 	}
@@ -123,7 +270,9 @@ func (s *Server) collectFeedArtists(ctx context.Context) []feedArtistCount {
 		}
 	}
 	favPls := s.d.Lib.FavoritePlaylists()
-	s.ensureFavoritePlaylistItems(ctx, favPls)
+	if ensureItems {
+		s.ensureFavoritePlaylistItems(ctx, favPls)
+	}
 	for _, pl := range favPls {
 		for _, t := range s.d.Lib.PlaylistItems(pl.Key) {
 			add(t.Artist)

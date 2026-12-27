@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"musicnet/docs"
@@ -54,6 +55,13 @@ type Server struct {
 	cacheMu     sync.Mutex
 	cacheTask   *cacheTask
 	cacheCancel context.CancelFunc
+
+	// 动态汇总后台预热与在线节点互通状态。
+	feedBuildMu     sync.Mutex
+	feedWarmCh      chan struct{}
+	feedWarmOnce    sync.Once
+	feedWarming     atomic.Bool
+	feedLastShared  atomic.Int64
 }
 
 // New 构造 Server 并注册全部路由。
@@ -62,10 +70,11 @@ func New(d Deps) *Server {
 		d.Logf = func(string, ...any) {}
 	}
 	s := &Server{
-		d:      d,
-		mux:    http.NewServeMux(),
-		jobs:   newJobStore(),
-		client: &http.Client{Timeout: 180 * time.Second},
+		d:          d,
+		mux:        http.NewServeMux(),
+		jobs:       newJobStore(),
+		client:     &http.Client{Timeout: 180 * time.Second},
+		feedWarmCh: make(chan struct{}, 1),
 	}
 	s.routes()
 	return s
@@ -504,11 +513,12 @@ func (s *Server) handleLists(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"lists": s.d.Lib.Lists()})
 }
 
-// publishPlaylists 通知 Yao 节点本机歌单有变化，异步重发共享歌单索引。
+// publishPlaylists 通知 Yao 节点本机歌单有变化，异步重发共享歌单索引，并触发动态预热。
 func (s *Server) publishPlaylists() {
 	if s.d.P2P != nil {
 		s.d.P2P.PublishPlaylistsAsync()
 	}
+	s.WarmActivityFeedAsync()
 }
 
 // handleCreateList 新建列表：
@@ -717,6 +727,7 @@ func (s *Server) handleFavorite(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "收藏失败: "+err.Error())
 			return
 		}
+		s.WarmActivityFeedAsync()
 		writeJSON(w, http.StatusOK, map[string]any{"favorite": fav})
 	case "playlist":
 		if _, ok := s.d.Lib.GetPlaylist(body.Key); !ok {
@@ -728,6 +739,7 @@ func (s *Server) handleFavorite(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "收藏失败: "+err.Error())
 			return
 		}
+		s.WarmActivityFeedAsync()
 		writeJSON(w, http.StatusOK, map[string]any{"favorite": fav})
 	default:
 		writeErr(w, http.StatusBadRequest, "type 只能是 track 或 playlist")

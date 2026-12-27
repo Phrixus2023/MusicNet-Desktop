@@ -91,7 +91,7 @@
     menu: null, // 曲目右键菜单 { key, ctx }
     favorites: { tracks: [], playlists: [], loading: false }, // 收藏并入「列表」页
     history: [],
-    feed: { data: null, loading: false, refreshing: false, error: '', tab: 'all', newsLimit: 40, releaseLimit: 24, loadedAt: 0, seq: 0 },
+    feed: { data: null, loading: false, refreshing: false, error: '', tab: 'all', newsLimit: 40, releaseLimit: 24, loadedAt: 0, seq: 0, warmTimer: null, warmPolls: 0 },
     p2p: { status: null, peers: [], cardInput: '', error: '', contrib: null, connLog: [] },
     heat: { data: null, map: {}, loading: false },
     now: { data: null, loading: false, error: '', seq: 0, at: 0, peerSig: '' },
@@ -1179,21 +1179,23 @@
   function tplFeed() {
     const F = S.feed;
     const d = F.data;
-    const refreshBtn = `<button class="btn" data-act="feed-refresh"${F.loading || F.refreshing ? ' disabled' : ''}>${F.refreshing ? T('刷新中…') : T('刷新')}</button>`;
+    const refreshBusy = F.loading || F.refreshing || (d && d.warming);
+    const refreshBtn = `<button class="btn" data-act="feed-refresh"${refreshBusy ? ' disabled' : ''}>${F.refreshing ? T('刷新中…') : T('刷新')}</button>`;
     const head = `<div class="view-head"><div class="opts-row" style="margin-top:0"><div><h1 class="view-title" style="margin:0">${T('动态')}</h1><div class="view-sub">${T('汇总收藏歌曲与歌单中所有歌手的近期资讯与新作品，点击条目在系统浏览器中查看原文。')}</div></div>${refreshBtn}</div></div>`;
     if (F.loading && !d) return `${head}<div class="view-body"><div class="empty">${T('正在汇总收藏歌曲与歌单中所有歌手的近期动态…')}</div></div>`;
     if (F.error && !d) return `${head}<div class="view-body"><div class="empty err">${esc(F.error)}<div style="margin-top:14px"><button class="btn" data-act="feed-refresh">${T('重试')}</button></div></div></div>`;
     if (!d) return `${head}<div class="view-body"><div class="empty">${T('正在汇总收藏歌曲与歌单中所有歌手的近期动态…')}</div></div>`;
     const { artists, news, releases } = feedCollections();
-    if (!artists.length) return `${head}<div class="view-body"><div class="empty">${T('收藏歌曲或歌单后，这里会汇总其中所有歌手的近期动态')}</div></div>`;
+    if (!artists.length) return `${head}<div class="view-body"><div class="empty">${esc(d.warming ? T('正在后台预热动态，稍后会自动更新…') : T('收藏歌曲或歌单后，这里会汇总其中所有歌手的近期动态'))}</div></div>`;
     const updated = d.updated_at ? T(' · 更新于 {time}', { time: fmtWhen(d.updated_at * 1000) }) : '';
+    const shared = d.peers_shared ? `<span class="feed-shared" title="${esc(T('本次汇总合并了其他在线节点缓存的歌手动态'))}">${esc(T('含 {n} 个在线节点共享', { n: d.peers_shared }))}</span>` : '';
     const tab = F.tab || 'all';
     const tabBtn = (id, label) => `<button class="chip ${tab === id ? 'on' : ''}" data-act="feed-tab" data-tab="${id}">${T(label)}</button>`;
     const stats = `<div class="feed-bar">
-      <div class="feed-stats">${esc(T('{n} 位歌手 · {m} 条资讯 · {k} 张作品', { n: artists.length, m: news.length, k: releases.length }))}${updated ? `<span class="feed-updated">${esc(updated)}</span>` : ''}</div>
+      <div class="feed-stats">${esc(T('{n} 位歌手 · {m} 条资讯 · {k} 张作品', { n: artists.length, m: news.length, k: releases.length }))}${shared}${updated ? `<span class="feed-updated">${esc(updated)}</span>` : ''}</div>
       <div class="chips feed-tabs">${tabBtn('all', '全部')}${tabBtn('news', '资讯')}${tabBtn('releases', '作品')}</div>
     </div>`;
-    const warn = d.partial ? `<div class="artist-act-warn feed-warn">${T('部分歌手动态暂时获取失败，内容可能不完整，可稍后刷新重试。')}</div>` : '';
+    const warn = `${d.warming ? `<div class="feed-warm">${T('正在后台预热动态，稍后会自动更新…')}</div>` : ''}${d.partial ? `<div class="artist-act-warn feed-warn">${T('部分歌手动态暂时获取失败，内容可能不完整，可稍后刷新重试。')}</div>` : ''}`;
     let sections = '';
     if (tab !== 'releases') {
       const shown = news.slice(0, F.newsLimit);
@@ -1234,7 +1236,7 @@
     const F = S.feed;
     if (F.refreshing) return;
     if (!force && F.loading) return;
-    if (!force && F.data && Date.now() - F.loadedAt < 120000) {
+    if (!force && F.data && !F.data.warming && Date.now() - F.loadedAt < 120000) {
       if (S.view === 'feed') renderView();
       return;
     }
@@ -1248,7 +1250,15 @@
       if (seq !== F.seq) return;
       F.data = r;
       F.loadedAt = Date.now();
-      if (force) { F.newsLimit = 40; F.releaseLimit = 24; }
+      if (force) { F.newsLimit = 40; F.releaseLimit = 24; F.warmPolls = 0; }
+      if (F.warmTimer) { clearTimeout(F.warmTimer); F.warmTimer = null; }
+      // 后台首次预热尚未完成时，先展示已缓存的快速结果，并自动轮询直到预热结束（最多约 150 秒）。
+      if (!force && r && r.warming && F.warmPolls < 50) {
+        F.warmPolls += 1;
+        F.warmTimer = setTimeout(() => { F.warmTimer = null; loadFeed(false); }, 3000);
+      } else if (r && !r.warming) {
+        F.warmPolls = 0;
+      }
     } catch (e) {
       if (seq !== F.seq) return;
       if (F.data && force) toast(e.message || T('刷新失败'));

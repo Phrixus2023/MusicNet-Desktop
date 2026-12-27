@@ -72,7 +72,7 @@ type App struct {
 // Start 初始化数据目录、曲库、缓存、Yao 节点与 HTTP 服务。
 func Start(o Options) (*App, error) {
 	if o.Version == "" {
-		o.Version = "0.1.70"
+		o.Version = "0.1.71"
 	}
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
@@ -141,6 +141,7 @@ func Start(o Options) (*App, error) {
 	}
 
 	var p2pSvc *p2p.Service
+	var srv *server.Server
 	if !o.NoP2P {
 		discoveryURL := strings.TrimSpace(o.DiscoveryURL)
 		if discoveryURL == "" {
@@ -168,6 +169,13 @@ func Start(o Options) (*App, error) {
 			AdvertiseAddr:  o.AdvertiseAddr,
 			Logf:           o.Logf,
 			LocalPlaylists: localPlaylistsFunc(lib),
+			// 动态快照只读本地缓存（不触发网络），由 Server 从收藏/列表/收藏歌单相关歌手中提取。
+			LocalActivities: func() []artist.Activity {
+				if srv == nil {
+					return nil
+				}
+				return srv.LocalActivitySnapshot()
+			},
 		}, id)
 		if err != nil {
 			// P2P 是增强能力：节点起不来（端口占用等）时降级为纯本地播放器。
@@ -180,7 +188,7 @@ func Start(o Options) (*App, error) {
 		}
 	}
 
-	srv := server.New(server.Deps{
+	srv = server.New(server.Deps{
 		Version:         o.Version,
 		Lib:             lib,
 		Cache:           cacheStore,
@@ -193,6 +201,8 @@ func Start(o Options) (*App, error) {
 	})
 	// 后台识别缓存目录里已有的音乐文件并发布到 Yao 网络，不阻塞窗口启动。
 	srv.StartStartupScan()
+	// 动态后台预热：启动后提前拉取/合并收藏相关歌手的动态，打开「动态」页时直接命中缓存。
+	srv.StartActivityFeedWarm()
 
 	return &App{
 		DataDir:  o.DataDir,

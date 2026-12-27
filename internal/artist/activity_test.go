@@ -398,3 +398,63 @@ func writeTestJSON(w http.ResponseWriter, v any) error {
 	w.Header().Set("Content-Type", "application/json")
 	return json.NewEncoder(w).Encode(v)
 }
+
+func TestRemoteActivityMergeAndCachedSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	svc, err := Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ActivityNameKey("周杰倫") != ActivityNameKey("周杰伦") {
+		t.Fatalf("traditional/simplified keys should match: %q vs %q", ActivityNameKey("周杰倫"), ActivityNameKey("周杰伦"))
+	}
+	now := time.Now().Unix()
+	local := Activity{
+		Name:      "周杰伦",
+		UpdatedAt: now - 1000,
+		News:      []ActivityItem{{Title: "本机资讯A", URL: "https://example.com/a"}},
+		Releases:  []ReleaseItem{},
+	}
+	svc.mu.Lock()
+	svc.activities[normName(local.Name)] = &local
+	svc.saveActivityLocked()
+	svc.mu.Unlock()
+
+	changed := svc.ImportRemote([]Activity{
+		{
+			Name:      "周杰倫",
+			UpdatedAt: now,
+			News: []ActivityItem{
+				{Title: "远端资讯B", URL: "https://example.com/b"},
+				{Title: "重复的A", URL: "https://example.com/a"},
+			},
+			Releases: []ReleaseItem{{Title: "新歌R", URL: "https://example.com/r", Date: "2026-01-01"}},
+		},
+		{Name: "", UpdatedAt: now},
+	})
+	if !changed {
+		t.Fatal("expected remote import to change cache")
+	}
+	snap := svc.CachedActivities([]string{"周杰倫", "未缓存歌手"})
+	if len(snap) != 1 || snap[0].Name != "周杰倫" && snap[0].Name != "周杰伦" {
+		t.Fatalf("unexpected cached snapshot: %+v", snap)
+	}
+	if len(snap[0].News) != 2 || len(snap[0].Releases) != 1 {
+		t.Fatalf("expected merged 2 news + 1 release, got %+v", snap[0])
+	}
+	if snap[0].UpdatedAt != now {
+		t.Fatalf("expected max updated_at %d, got %d", now, snap[0].UpdatedAt)
+	}
+
+	svc2, err := Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap2 := svc2.CachedActivities([]string{"周杰伦"})
+	if len(snap2) != 1 || len(snap2[0].News) != 2 || len(snap2[0].Releases) != 1 {
+		t.Fatalf("merged cache not persisted: %+v", snap2)
+	}
+	if svc2.ImportRemote([]Activity{{Name: "周杰伦", UpdatedAt: now, News: []ActivityItem{{Title: "远端资讯B", URL: "https://example.com/b"}}, Releases: []ReleaseItem{{Title: "新歌R", URL: "https://example.com/r", Date: "2026-01-01"}}}}) {
+		t.Fatal("re-importing identical remote data should not report changes")
+	}
+}
