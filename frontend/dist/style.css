@@ -1872,7 +1872,7 @@ body[data-skin="smooth"] .ambient-bg {
   z-index: -1;
   overflow: hidden;
   pointer-events: none;
-  background: linear-gradient(155deg, #111d38 0%, #122046 45%, #0c1e32 100%);
+  background: linear-gradient(155deg, #131e36 0%, #152348 45%, #0f2033 100%);
 }
 body[data-skin="smooth"] .ambient-bg .ab-blob {
   position: absolute; left: 50%; top: 50%;
@@ -1884,28 +1884,28 @@ body[data-skin="smooth"] .ambient-bg .ab-blob {
 }
 body[data-skin="smooth"] .ambient-bg .ab-b1 {
   width: 86vmax; height: 76vmax; margin-left: -43vmax; margin-top: -38vmax;
-  background: radial-gradient(closest-side, rgba(70, 178, 255, .62), rgba(70, 178, 255, .32) 44%, transparent 78%);
-  animation-name: abB1; animation-duration: 34s; animation-delay: -6s;
+  background: radial-gradient(closest-side, rgba(92, 176, 255, .58), rgba(92, 176, 255, .29) 44%, transparent 78%);
+  animation-name: abB1; animation-duration: 26s; animation-delay: -5s;
 }
 body[data-skin="smooth"] .ambient-bg .ab-b2 {
   width: 76vmax; height: 66vmax; margin-left: -38vmax; margin-top: -33vmax;
-  background: radial-gradient(closest-side, rgba(255, 116, 186, .46), rgba(255, 116, 186, .22) 46%, transparent 78%);
-  animation-name: abB2; animation-duration: 42s; animation-delay: -17s;
+  background: radial-gradient(closest-side, rgba(255, 196, 220, .42), rgba(255, 196, 220, .20) 46%, transparent 78%);
+  animation-name: abB2; animation-duration: 32s; animation-delay: -13s;
 }
 body[data-skin="smooth"] .ambient-bg .ab-b3 {
   width: 80vmax; height: 70vmax; margin-left: -40vmax; margin-top: -35vmax;
-  background: radial-gradient(closest-side, rgba(68, 240, 210, .48), rgba(68, 240, 210, .24) 45%, transparent 78%);
-  animation-name: abB3; animation-duration: 48s; animation-delay: -25s;
+  background: radial-gradient(closest-side, rgba(184, 244, 230, .40), rgba(184, 244, 230, .19) 45%, transparent 78%);
+  animation-name: abB3; animation-duration: 38s; animation-delay: -19s;
 }
 body[data-skin="smooth"] .ambient-bg .ab-b4 {
   width: 82vmax; height: 72vmax; margin-left: -41vmax; margin-top: -36vmax;
-  background: radial-gradient(closest-side, rgba(142, 112, 255, .56), rgba(142, 112, 255, .28) 44%, transparent 78%);
-  animation-name: abB4; animation-duration: 56s; animation-delay: -33s;
+  background: radial-gradient(closest-side, rgba(170, 156, 255, .50), rgba(170, 156, 255, .24) 44%, transparent 78%);
+  animation-name: abB4; animation-duration: 44s; animation-delay: -25s;
 }
 body[data-skin="smooth"] .ambient-bg .ab-b5 {
   width: 54vmax; height: 48vmax; margin-left: -27vmax; margin-top: -24vmax;
-  background: radial-gradient(closest-side, rgba(255, 168, 104, .30), rgba(255, 168, 104, .14) 46%, transparent 78%);
-  animation-name: abB5; animation-duration: 64s; animation-delay: -41s;
+  background: radial-gradient(closest-side, rgba(255, 228, 204, .34), rgba(255, 228, 204, .16) 46%, transparent 78%);
+  animation-name: abB5; animation-duration: 50s; animation-delay: -31s;
 }
 /* 静止的细颗粒噪波：只用于打散大面积渐变可能出现的色带，不参与动画 */
 body[data-skin="smooth"] .ambient-bg::after {
