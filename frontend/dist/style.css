@@ -1335,8 +1335,7 @@ body[data-skin="smooth"] .np-tab.on { background: linear-gradient(135deg, rgba(2
   body.desktop[data-skin="smooth"] .win-drag { left: 218px; right: 12px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  body[data-skin="smooth"] .ambient-bg .ab-blob,
-  body[data-skin="smooth"] .ambient-bg::after { animation: none; }
+  body[data-skin="smooth"] .ambient-bg .ab-blob { animation: none; }
   body[data-skin="smooth"].is-playing .sm-wave i { animation: none; transform: scaleY(.7); }
   body[data-skin="smooth"] .pl-card,
   body[data-skin="smooth"] .radio-card,
@@ -1357,8 +1356,7 @@ body[data-skin="smooth"] .np-tab.on { background: linear-gradient(135deg, rgba(2
 }
 
 /* 最大化/还原动画期间暂停背景漂移与大面积毛玻璃模糊，保证窗口动画顺滑；动画结束后立即恢复完整玻璃效果 */
-body[data-skin="smooth"].win-animating .ambient-bg .ab-blob,
-body[data-skin="smooth"].win-animating .ambient-bg::after { animation-play-state: paused; }
+body[data-skin="smooth"].win-animating .ambient-bg .ab-blob { animation-play-state: paused; }
 body[data-skin="smooth"].win-animating .side,
 body[data-skin="smooth"].win-animating .main,
 body[data-skin="smooth"].win-animating .player {
@@ -1864,9 +1862,9 @@ body[data-skin="smooth"] #app {
   isolation: isolate;
   background: #070a15;
 }
-/* 透明玻璃的动态氛围背景：多团柔光色晕沿各自不规则的闭合路径缓慢游走，
-   不同周期叠加形成类似流体噪波的有机变化；叠一层轻微游动的颗粒噪波，
-   所有动画首尾回到原位，循环处不会反向顿挫 */
+/* 透明玻璃的动态氛围背景：多团大面积的柔光色晕沿平滑闭合路径游走，
+   通过不同周期叠加形成类似流体噪波的有机色彩变化；只做平移、不旋转或缩放，
+   避免椭圆旋转与动态颗粒造成频闪和眼花；细颗粒噪波保持静止用于柔化色带 */
 .ambient-bg { display: none; }
 body[data-skin="smooth"] .ambient-bg {
   display: block;
@@ -1874,7 +1872,7 @@ body[data-skin="smooth"] .ambient-bg {
   z-index: -1;
   overflow: hidden;
   pointer-events: none;
-  background: #070a15;
+  background: linear-gradient(155deg, #111d38 0%, #122046 45%, #0c1e32 100%);
 }
 body[data-skin="smooth"] .ambient-bg .ab-blob {
   position: absolute; left: 50%; top: 50%;
@@ -1885,74 +1883,113 @@ body[data-skin="smooth"] .ambient-bg .ab-blob {
   animation-iteration-count: infinite;
 }
 body[data-skin="smooth"] .ambient-bg .ab-b1 {
-  width: 68vmax; height: 58vmax; margin-left: -34vmax; margin-top: -29vmax;
-  background: radial-gradient(closest-side, rgba(62, 170, 255, .46), rgba(62, 170, 255, .22) 44%, transparent 74%);
-  animation-name: abB1; animation-duration: 36s; animation-delay: -8s;
+  width: 86vmax; height: 76vmax; margin-left: -43vmax; margin-top: -38vmax;
+  background: radial-gradient(closest-side, rgba(70, 178, 255, .62), rgba(70, 178, 255, .32) 44%, transparent 78%);
+  animation-name: abB1; animation-duration: 34s; animation-delay: -6s;
 }
 body[data-skin="smooth"] .ambient-bg .ab-b2 {
-  width: 58vmax; height: 50vmax; margin-left: -29vmax; margin-top: -25vmax;
-  background: radial-gradient(closest-side, rgba(255, 108, 178, .31), rgba(255, 108, 178, .14) 46%, transparent 74%);
-  animation-name: abB2; animation-duration: 44s; animation-delay: -19s; animation-direction: reverse;
+  width: 76vmax; height: 66vmax; margin-left: -38vmax; margin-top: -33vmax;
+  background: radial-gradient(closest-side, rgba(255, 116, 186, .46), rgba(255, 116, 186, .22) 46%, transparent 78%);
+  animation-name: abB2; animation-duration: 42s; animation-delay: -17s;
 }
 body[data-skin="smooth"] .ambient-bg .ab-b3 {
-  width: 62vmax; height: 54vmax; margin-left: -31vmax; margin-top: -27vmax;
-  background: radial-gradient(closest-side, rgba(72, 232, 205, .33), rgba(72, 232, 205, .15) 45%, transparent 74%);
-  animation-name: abB3; animation-duration: 52s; animation-delay: -11s;
+  width: 80vmax; height: 70vmax; margin-left: -40vmax; margin-top: -35vmax;
+  background: radial-gradient(closest-side, rgba(68, 240, 210, .48), rgba(68, 240, 210, .24) 45%, transparent 78%);
+  animation-name: abB3; animation-duration: 48s; animation-delay: -25s;
 }
 body[data-skin="smooth"] .ambient-bg .ab-b4 {
-  width: 64vmax; height: 56vmax; margin-left: -32vmax; margin-top: -28vmax;
-  background: radial-gradient(closest-side, rgba(137, 103, 255, .39), rgba(137, 103, 255, .18) 44%, transparent 74%);
-  animation-name: abB4; animation-duration: 40s; animation-delay: -27s; animation-direction: reverse;
+  width: 82vmax; height: 72vmax; margin-left: -41vmax; margin-top: -36vmax;
+  background: radial-gradient(closest-side, rgba(142, 112, 255, .56), rgba(142, 112, 255, .28) 44%, transparent 78%);
+  animation-name: abB4; animation-duration: 56s; animation-delay: -33s;
 }
 body[data-skin="smooth"] .ambient-bg .ab-b5 {
-  width: 40vmax; height: 38vmax; margin-left: -20vmax; margin-top: -19vmax;
-  background: radial-gradient(closest-side, rgba(255, 158, 96, .17), rgba(255, 158, 96, .08) 46%, transparent 74%);
-  animation-name: abB5; animation-duration: 58s; animation-delay: -23s;
+  width: 54vmax; height: 48vmax; margin-left: -27vmax; margin-top: -24vmax;
+  background: radial-gradient(closest-side, rgba(255, 168, 104, .30), rgba(255, 168, 104, .14) 46%, transparent 78%);
+  animation-name: abB5; animation-duration: 64s; animation-delay: -41s;
 }
-/* 细颗粒噪波层：与底色柔光叠加，并沿对角缓慢游动（位移恰为一个贴图周期，首尾无缝） */
+/* 静止的细颗粒噪波：只用于打散大面积渐变可能出现的色带，不参与动画 */
 body[data-skin="smooth"] .ambient-bg::after {
   content: "";
-  position: absolute; inset: -30%;
+  position: absolute; inset: 0;
   pointer-events: none;
   background-image: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHdpZHRoPScyNDAnIGhlaWdodD0nMjQwJz48ZmlsdGVyIGlkPSduJyB4PScwJyB5PScwJyB3aWR0aD0nMTAwJScgaGVpZ2h0PScxMDAlJz48ZmVUdXJidWxlbmNlIHR5cGU9J2ZyYWN0YWxOb2lzZScgYmFzZUZyZXF1ZW5jeT0nLjc4JyBudW1PY3RhdmVzPSczJyBzdGl0Y2hUaWxlcz0nc3RpdGNoJy8+PGZlQ29sb3JNYXRyaXggdHlwZT0nc2F0dXJhdGUnIHZhbHVlcz0nMCcvPjwvZmlsdGVyPjxyZWN0IHdpZHRoPScxMDAlJyBoZWlnaHQ9JzEwMCUnIGZpbHRlcj0ndXJsKCNuKScvPjwvc3ZnPg==");
   background-size: 240px 240px;
-  opacity: .12;
-  will-change: transform;
-  animation: abGrain 16s linear infinite;
+  opacity: .07;
 }
 @keyframes abB1 {
-  0%, 100% { transform: translate(-26vmax, -16vmax) rotate(-18deg) scale(1); }
-  25% { transform: translate(2vmax, -28vmax) rotate(24deg) scale(1.12); }
-  50% { transform: translate(28vmax, -8vmax) rotate(66deg) scale(.94); }
-  75% { transform: translate(-4vmax, 14vmax) rotate(14deg) scale(1.06); }
+  0% { transform: translate3d(-3.0vmax, -8.8vmax, 0); }
+  8.33% { transform: translate3d(-3.6vmax, -3.4vmax, 0); }
+  16.67% { transform: translate3d(-9.1vmax, -0.2vmax, 0); }
+  25% { transform: translate3d(-18.0vmax, 0.8vmax, 0); }
+  33.33% { transform: translate3d(-26.9vmax, -0.2vmax, 0); }
+  41.67% { transform: translate3d(-32.4vmax, -3.4vmax, 0); }
+  50% { transform: translate3d(-33.0vmax, -8.8vmax, 0); }
+  58.33% { transform: translate3d(-29.6vmax, -15.4vmax, 0); }
+  66.67% { transform: translate3d(-24.1vmax, -21.0vmax, 0); }
+  75% { transform: translate3d(-18.0vmax, -23.2vmax, 0); }
+  83.33% { transform: translate3d(-11.9vmax, -21.0vmax, 0); }
+  91.67% { transform: translate3d(-6.4vmax, -15.4vmax, 0); }
+  100% { transform: translate3d(-3.0vmax, -8.8vmax, 0); }
 }
 @keyframes abB2 {
-  0%, 100% { transform: translate(30vmax, -16vmax) rotate(20deg) scale(1.02); }
-  25% { transform: translate(10vmax, 14vmax) rotate(-30deg) scale(.92); }
-  50% { transform: translate(-6vmax, -2vmax) rotate(40deg) scale(1.10); }
-  75% { transform: translate(20vmax, -24vmax) rotate(-6deg) scale(1); }
+  0% { transform: translate3d(33.8vmax, -2.7vmax, 0); }
+  8.33% { transform: translate3d(28.4vmax, 0.0vmax, 0); }
+  16.67% { transform: translate3d(20.1vmax, -0.3vmax, 0); }
+  25% { transform: translate3d(12.0vmax, -3.0vmax, 0); }
+  33.33% { transform: translate3d(7.3vmax, -7.3vmax, 0); }
+  41.67% { transform: translate3d(7.7vmax, -13.1vmax, 0); }
+  50% { transform: translate3d(12.3vmax, -19.4vmax, 0); }
+  58.33% { transform: translate3d(18.8vmax, -24.4vmax, 0); }
+  66.67% { transform: translate3d(25.0vmax, -25.9vmax, 0); }
+  75% { transform: translate3d(30.0vmax, -22.9vmax, 0); }
+  83.33% { transform: translate3d(33.6vmax, -16.2vmax, 0); }
+  91.67% { transform: translate3d(35.2vmax, -8.6vmax, 0); }
+  100% { transform: translate3d(33.8vmax, -2.7vmax, 0); }
 }
 @keyframes abB3 {
-  0%, 100% { transform: translate(26vmax, 18vmax) rotate(0deg) scale(1); }
-  25% { transform: translate(-8vmax, 24vmax) rotate(55deg) scale(1.08); }
-  50% { transform: translate(-24vmax, -6vmax) rotate(110deg) scale(.93); }
-  75% { transform: translate(6vmax, -18vmax) rotate(160deg) scale(1.04); }
+  0% { transform: translate3d(23.0vmax, 27.1vmax, 0); }
+  8.33% { transform: translate3d(14.2vmax, 25.0vmax, 0); }
+  16.67% { transform: translate3d(6.2vmax, 21.2vmax, 0); }
+  25% { transform: translate3d(2.5vmax, 16.9vmax, 0); }
+  33.33% { transform: translate3d(4.6vmax, 12.3vmax, 0); }
+  41.67% { transform: translate3d(11.5vmax, 8.1vmax, 0); }
+  50% { transform: translate3d(20.2vmax, 5.1vmax, 0); }
+  58.33% { transform: translate3d(27.7vmax, 5.0vmax, 0); }
+  66.67% { transform: translate3d(32.4vmax, 8.6vmax, 0); }
+  75% { transform: translate3d(34.3vmax, 14.9vmax, 0); }
+  83.33% { transform: translate3d(33.6vmax, 21.6vmax, 0); }
+  91.67% { transform: translate3d(29.9vmax, 26.1vmax, 0); }
+  100% { transform: translate3d(23.0vmax, 27.1vmax, 0); }
 }
 @keyframes abB4 {
-  0%, 100% { transform: translate(-26vmax, 18vmax) rotate(14deg) scale(1); }
-  25% { transform: translate(-30vmax, -10vmax) rotate(-40deg) scale(1.08); }
-  50% { transform: translate(-2vmax, -18vmax) rotate(30deg) scale(.94); }
-  75% { transform: translate(6vmax, 18vmax) rotate(80deg) scale(1.05); }
+  0% { transform: translate3d(-27.8vmax, 26.0vmax, 0); }
+  8.33% { transform: translate3d(-33.4vmax, 19.6vmax, 0); }
+  16.67% { transform: translate3d(-35.3vmax, 13.2vmax, 0); }
+  25% { transform: translate3d(-32.0vmax, 7.8vmax, 0); }
+  33.33% { transform: translate3d(-24.5vmax, 4.0vmax, 0); }
+  41.67% { transform: translate3d(-16.1vmax, 2.6vmax, 0); }
+  50% { transform: translate3d(-9.8vmax, 4.5vmax, 0); }
+  58.33% { transform: translate3d(-7.1vmax, 10.0vmax, 0); }
+  66.67% { transform: translate3d(-7.7vmax, 18.0vmax, 0); }
+  75% { transform: translate3d(-10.5vmax, 25.8vmax, 0); }
+  83.33% { transform: translate3d(-14.9vmax, 30.3vmax, 0); }
+  91.67% { transform: translate3d(-20.9vmax, 30.2vmax, 0); }
+  100% { transform: translate3d(-27.8vmax, 26.0vmax, 0); }
 }
 @keyframes abB5 {
-  0%, 100% { transform: translate(0, 0) rotate(0deg) scale(1); }
-  25% { transform: translate(18vmax, -14vmax) rotate(90deg) scale(1.16); }
-  50% { transform: translate(4vmax, 16vmax) rotate(180deg) scale(.90); }
-  75% { transform: translate(-18vmax, 6vmax) rotate(270deg) scale(1.08); }
-}
-@keyframes abGrain {
-  from { transform: translate3d(0, 0, 0); }
-  to { transform: translate3d(-240px, -240px, 0); }
+  0% { transform: translate3d(-17.5vmax, -4.2vmax, 0); }
+  8.33% { transform: translate3d(-13.1vmax, -7.1vmax, 0); }
+  16.67% { transform: translate3d(-4.2vmax, -7.9vmax, 0); }
+  25% { transform: translate3d(6.7vmax, -7.3vmax, 0); }
+  33.33% { transform: translate3d(15.4vmax, -5.6vmax, 0); }
+  41.67% { transform: translate3d(18.8vmax, -2.5vmax, 0); }
+  50% { transform: translate3d(16.4vmax, 2.0vmax, 0); }
+  58.33% { transform: translate3d(10.0vmax, 6.7vmax, 0); }
+  66.67% { transform: translate3d(2.1vmax, 9.8vmax, 0); }
+  75% { transform: translate3d(-5.6vmax, 9.6vmax, 0); }
+  83.33% { transform: translate3d(-12.2vmax, 6.0vmax, 0); }
+  91.67% { transform: translate3d(-16.7vmax, 0.6vmax, 0); }
+  100% { transform: translate3d(-17.5vmax, -4.2vmax, 0); }
 }
 body[data-skin="light"] #app {
   overflow: hidden;
@@ -1970,8 +2007,7 @@ body[data-skin="light"] #app {
   100% { background-position: 100% 100%; }
 }
 @media (prefers-reduced-motion: reduce) {
-  body[data-skin="smooth"] .ambient-bg .ab-blob,
-  body[data-skin="smooth"] .ambient-bg::after { animation: none; }
+  body[data-skin="smooth"] .ambient-bg .ab-blob { animation: none; }
   body[data-skin="light"] #app { animation: none; }
 }
 
