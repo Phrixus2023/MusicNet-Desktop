@@ -525,3 +525,35 @@ func TestSameActivityContentIgnoresMeta(t *testing.T) {
 		t.Fatal("nil and empty slices should be equivalent")
 	}
 }
+
+func TestFilterNewsRejectsAcronymAndNamesakeContexts(t *testing.T) {
+	// 单个英文名 DOA 被 ETC 的 DOA 定位技术稿撞到：只有「创新工作室」这类泛用词，没有明确音乐语境，应丢弃。
+	doa := filterNewsForArtist("DOA", []ActivityItem{
+		{
+			Title:   "标定技术再迭代!云星宇雷小剑创新工作室两项RSU标定技术获国家...",
+			Summary: "具备DOA定位功能的ETC路侧单元,其安装高度、旋转角度等参数直接决定OBU定位精度。",
+		},
+		{
+			Title:   "DOA乐队新专辑巡演开启",
+			Summary: "主唱表示将在音乐节演唱新歌",
+		},
+	})
+	if len(doa) != 1 || !strings.Contains(doa[0].Title, "DOA乐队") {
+		t.Fatalf("DOA filtered = %+v", doa)
+	}
+
+	// 叶蒨文同名：TVB 恋综里的同名演员没有明确音乐演艺语境，应过滤；林子祥叶蒨文演唱会保留。
+	ye := filterNewsForArtist("叶蒨文", []ActivityItem{
+		{
+			Title:   "TVB恋综迎来收官!网传仅2对CP配对成功,郭珮文婚纱造型曝光很抢镜",
+			Summary: "上一季成功配对的叶蒨文与曾展望也到场；提前放出《女神配对计划 2 最后告白》的剧照和花絮，穿上婚纱的五位女神各有风采。",
+		},
+		{
+			Title:   "林子祥、叶蒨文夫妇现身拉斯维加斯,在演唱会唱响《每一个晚上》",
+			Summary: "叶蒨文先站上台开唱",
+		},
+	})
+	if len(ye) != 1 || !strings.Contains(ye[0].Title, "拉斯维加斯") {
+		t.Fatalf("叶蒨文 filtered = %+v", ye)
+	}
+}

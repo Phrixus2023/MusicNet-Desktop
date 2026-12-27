@@ -57,7 +57,7 @@ type storedActivityFile struct {
 }
 
 // activityCacheVersion 是本地动态缓存的规则版本。旧版本缓存加载时会重新做资讯相关性过滤。
-const activityCacheVersion = 4
+const activityCacheVersion = 5
 
 const (
 	maxMergedNewsItems    = 20
@@ -592,6 +592,19 @@ var (
 		"鼓手", "键盘手", "表演", "演出", "复出", "重组", "合体", "缅怀", "纪念", "遗作", "忌日", "冥诞", "亮相", "现身",
 		"造型", "穿搭", "代言", "时尚", "写真", "海报",
 	}
+	// strongEntertainmentTerms 是更明确的音乐 / 影视演艺语境词，用于单个英文名和强冲突场景的判定，
+	// 避免「创新工作室」「婚纱造型」这类泛用词被当成娱乐语境。
+	strongEntertainmentTerms = []string{
+		"歌手", "歌曲", "新歌", "单曲", "专辑", "唱片", "演唱会", "巡演", "音乐会", "音乐节", "音乐", "乐队", "主唱",
+		"演唱", "献唱", "翻唱", "合唱", "歌词", "作曲", "作词", "编曲", "旋律", "出道", "歌迷", "乐迷",
+		"男团", "女团", "练习生", "演员", "电影", "电视剧", "主演", "出演", "参演", "演技", "票房", "上映", "首映",
+		"定档", "剧集", "综艺", "导演", "编剧", "乐坛", "歌坛", "金曲", "摇滚", "民谣", "说唱", "嘻哈", "爵士",
+		"配乐", "原声", "OST", "制作人", "吉他手", "贝斯手", "鼓手", "键盘手", "复出", "重组", "合体", "MV", "EP",
+	}
+	// strongConflictTerms 指向其他作品/节目中的明显同名人物语境；命中且没有明确演艺语境时直接丢弃。
+	strongConflictTerms = []string{
+		"恋综", "恋爱综艺", "相亲节目", "婚恋节目", "女神配对计划", "配对成功", "成功配对",
+	}
 	otherDomainConflictTerms = []string{
 		"足球", "篮球", "排球", "网球", "乒乓", "球员", "门将", "前锋", "中场", "后卫", "主教练", "教练", "球队", "俱乐部",
 		"中超", "中甲", "中乙", "亚冠", "世界杯", "亚洲杯", "NBA", "CBA", "联赛", "赛季", "转会", "进球", "点球", "留洋",
@@ -604,6 +617,8 @@ var (
 		"汽车", "车型", "SUV", "轿车", "电动车", "新能源", "车企", "丰田", "本田", "日产", "大众", "宝马", "奔驰", "特斯拉",
 		"比亚迪", "轮胎", "发动机", "驾驶", "车主", "试驾", "座舱", "游戏", "Steam", "玩家", "电竞", "显卡", "芯片",
 		"处理器", "手机", "平板", "电脑", "人工智能", "大模型", "机器人", "软件",
+		"ETC", "RSU", "OBU", "路侧单元", "收费站", "标定", "定位功能", "卫星定位", "射频", "天线", "传感器", "雷达",
+		"车联网", "物联网", "无线通信", "测绘", "定位精度", "算法", "信号处理", "电子收费", "通信技术",
 		"父亲", "母亲", "女儿", "儿子", "爸爸", "妈妈", "老爹", "老人", "百岁", "父女", "父子", "村民", "居民", "市民",
 		"群众", "患者", "老师", "教师", "学生", "同学", "丈夫", "妻子", "家庭", "警方", "公安", "法院", "判决", "案件",
 	}
@@ -734,8 +749,13 @@ func filterNewsForArtist(name string, items []ActivityItem) []ActivityItem {
 		}
 		corpus := it.Title + " " + it.Summary
 		hasEntertainment := containsAnyTerm(corpus, entertainmentContextTerms)
-		if singleLatin && !hasEntertainment {
-			// 单个英文单词名必须出现音乐/娱乐语境，过滤汽车型号、游戏名、商业品牌等英文词组。
+		hasStrongEntertainment := containsAnyTerm(corpus, strongEntertainmentTerms)
+		if singleLatin && !hasStrongEntertainment {
+			// 单个英文单词名必须出现明确的音乐/演艺语境，过滤 ETC 的 DOA 定位、汽车型号、游戏名、商业品牌等英文词组。
+			continue
+		}
+		if containsAnyTerm(corpus, strongConflictTerms) && !hasStrongEntertainment {
+			// 类似恋综 / 相亲节目里同名演员，没有明确音乐演艺语境时丢弃。
 			continue
 		}
 		if containsAnyTerm(corpus, otherDomainConflictTerms) && !hasEntertainment {
