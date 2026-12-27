@@ -71,7 +71,7 @@ type Service struct {
 const (
 	defaultMBBase = "https://musicbrainz.org/ws/2"
 	defaultNEBase = "https://music.163.com/api"
-	mbUserAgent   = "MusicNet-Desktop/0.1.78 (https://github.com/Phrixus2023/MusicNet-Desktop)"
+	mbUserAgent   = "MusicNet-Desktop/0.1.79 (https://github.com/Phrixus2023/MusicNet-Desktop)"
 )
 
 // Open 打开（或创建）数据目录下的歌手主页缓存。
@@ -115,9 +115,21 @@ func Open(dataDir string, logf func(format string, args ...any)) (*Service, erro
 						relevanceDropped := len(act.News) != before
 						// 资讯只保留当天及最近一周；单纯因时间过旧被裁掉的条目无需立刻重抓全部歌手。
 						act.News = filterRecentNews(act.News, now)
-						// 新版过滤规则刚剔除过无关资讯，或旧版两字中文姓名改用了「姓名 + 歌手」查询：
-						// 标记为过期，下次动态预热/打开时自动用新查询重抓。
-						if relevanceDropped || (f.Version < 3 && isShortHanName(act.Name)) {
+						badReleaseDate := false
+						for i := range act.Releases {
+							d := strings.TrimSpace(act.Releases[i].Date)
+							if d == "" {
+								continue
+							}
+							t, err := time.Parse("2006-01-02", d)
+							if err != nil || t.Year() < 1900 || t.Year() > 2100 {
+								act.Releases[i].Date = ""
+								badReleaseDate = true
+							}
+						}
+						// 新版过滤规则刚剔除过无关资讯、旧作品日期异常（如早期毫秒时间戳被误判成 32217 年），
+						// 或旧版两字中文姓名改用了「姓名 + 歌手」查询：标记为过期，下次自动重抓。
+						if relevanceDropped || badReleaseDate || (f.Version < 3 && isShortHanName(act.Name)) {
 							act.UpdatedAt = 0
 						}
 					}

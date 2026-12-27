@@ -142,7 +142,7 @@ go mod tidy
 
 # 桌面版（Go 本地服务 + 系统浏览器/PWA，Windows GUI 子系统）
 $env:CGO_ENABLED = "0"
-go build -tags "desktop,production" -trimpath -ldflags "-H windowsgui -s -w -X main.version=0.1.78" -o musicnet.exe .
+go build -tags "desktop,production" -trimpath -ldflags "-H windowsgui -s -w -X main.version=0.1.79" -o musicnet.exe .
 
 # headless 版（浏览器访问 / 自动化测试）
 go build -o musicnet-cli.exe .
@@ -156,7 +156,7 @@ go build -trimpath -ldflags "-s -w" -o musicnet-discovery.exe .\cmd\musicnet-dis
 发行安装包使用 NSIS 制作（`installer/musicnet.nsi`），按当前用户安装到 `%LOCALAPPDATA%\Programs\MusicNet`，无需管理员权限，也不需要安装 WebView2 Runtime；安装包只包含 Go 核心 exe 与文档，离线即可完成安装。安装成功后创建开始菜单 / 桌面快捷方式与卸载项；首次启动会以独立应用窗口打开播放器，并可一键安装 PWA 独立窗口。
 
 ```powershell
-# 先按上面的发行参数构建到 release\MusicNet-Desktop-v0.1.78-windows-amd64\musicnet.exe
+# 先按上面的发行参数构建到 release\MusicNet-Desktop-v0.1.79-windows-amd64\musicnet.exe
 makensis installer\musicnet.nsi
 ```
 

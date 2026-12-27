@@ -58,7 +58,7 @@ type storedActivityFile struct {
 }
 
 // activityCacheVersion 是本地动态缓存的规则版本。旧版本缓存加载时会重新做资讯相关性过滤。
-const activityCacheVersion = 7
+const activityCacheVersion = 8
 
 // 动态资讯只保留当天和最近一周（含当天共 7 个自然日）的内容。
 const activityNewsMaxAgeDays = 7
@@ -1199,15 +1199,20 @@ func (s *Service) fetchReleases(ctx context.Context, name string) ([]ReleaseItem
 }
 
 // releaseDate 把网易云的发布时间（毫秒或秒时间戳）格式化为北京时间日期。
+// 注意：2001 年之前的毫秒时间戳小于 1e12（例如 2000 年是 9.5e11 左右），
+// 不能用 1e12 判断秒/毫秒，否则会被多乘 1000 变成 32217 年这类异常日期。
 func releaseDate(ts int64) string {
 	if ts <= 0 {
 		return ""
 	}
-	if ts < 1e12 {
+	if ts < 1e11 {
 		ts *= 1000
 	}
-	cst := time.FixedZone("CST", 8*3600)
-	return time.UnixMilli(ts).In(cst).Format("2006-01-02")
+	t := time.UnixMilli(ts).In(newsCST)
+	if t.Year() < 1900 || t.Year() > 2100 {
+		return ""
+	}
+	return t.Format("2006-01-02")
 }
 
 // ---------- 解析辅助 ----------

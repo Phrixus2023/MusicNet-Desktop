@@ -607,3 +607,21 @@ func TestFilterRecentNews(t *testing.T) {
 		}
 	}
 }
+
+func TestReleaseDatePre2001Milliseconds(t *testing.T) {
+	cases := []struct {
+		name string
+		ts   int64
+		want string
+	}{
+		{"2000年毫秒时间戳", time.Date(2000, 6, 27, 12, 0, 0, 0, newsCST).UnixMilli(), "2000-06-27"},
+		{"2000年秒时间戳", time.Date(2000, 6, 27, 12, 0, 0, 0, newsCST).Unix(), "2000-06-27"},
+		{"现代毫秒时间戳", time.Date(2026, 12, 25, 12, 0, 0, 0, newsCST).UnixMilli(), "2026-12-25"},
+		{"异常未来时间", time.Date(32217, 6, 27, 0, 0, 0, 0, newsCST).UnixMilli(), ""},
+	}
+	for _, c := range cases {
+		if got := releaseDate(c.ts); got != c.want {
+			t.Errorf("%s: got %q want %q", c.name, got, c.want)
+		}
+	}
+}
