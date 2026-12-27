@@ -71,7 +71,7 @@ type Service struct {
 const (
 	defaultMBBase = "https://musicbrainz.org/ws/2"
 	defaultNEBase = "https://music.163.com/api"
-	mbUserAgent   = "MusicNet-Desktop/0.1.71 (https://github.com/Phrixus2023/MusicNet-Desktop)"
+	mbUserAgent   = "MusicNet-Desktop/0.1.72 (https://github.com/Phrixus2023/MusicNet-Desktop)"
 )
 
 // Open 打开（或创建）数据目录下的歌手主页缓存。
@@ -109,9 +109,11 @@ func Open(dataDir string, logf func(format string, args ...any)) (*Service, erro
 			if f.Version < activityCacheVersion {
 				for _, act := range s.activities {
 					if act != nil {
+						before := len(act.News)
 						act.News = filterNewsForArtist(act.Name, act.News)
-						// 两字中文姓名改用了「姓名 + 歌手」查询，旧结果已不完整：标记为过期，下次打开动态页时自动重抓。
-						if isShortHanName(act.Name) {
+						// 新版过滤规则刚剔除过无关资讯，或旧版两字中文姓名改用了「姓名 + 歌手」查询：
+						// 标记为过期，下次动态预热/打开时自动用新查询重抓。
+						if len(act.News) != before || (f.Version < 3 && isShortHanName(act.Name)) {
 							act.UpdatedAt = 0
 						}
 					}

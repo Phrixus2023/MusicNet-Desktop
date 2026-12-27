@@ -80,7 +80,7 @@ func TestActivitySourcesCacheAndPersist(t *testing.T) {
 		switch r.URL.Path {
 		case "/ns":
 			atomic.AddInt32(&newsCalls, 1)
-			if r.URL.Query().Get("q") != "周杰伦" {
+			if r.URL.Query().Get("q") != "周杰伦 歌手" {
 				t.Errorf("unexpected news query: %s", r.URL.RawQuery)
 			}
 			_, _ = w.Write([]byte(newsPage))
@@ -233,7 +233,7 @@ func TestActivitiesConcurrentAndDedupe(t *testing.T) {
 	if acts[0].Name != "周杰伦" || acts[1].Name != "Radiohead" {
 		t.Fatalf("unexpected order/names: %q, %q", acts[0].Name, acts[1].Name)
 	}
-	if len(acts[0].News) != 1 || acts[0].News[0].Title != "周杰伦 近期动态" {
+	if len(acts[0].News) != 1 || acts[0].News[0].Title != "周杰伦 歌手 近期动态" {
 		t.Fatalf("unexpected first artist news: %+v", acts[0].News)
 	}
 	if calls != 2 {
@@ -279,11 +279,17 @@ func TestNewsRelevanceFilter(t *testing.T) {
 	if got := newsQuery("李昊"); got != "李昊 歌手" {
 		t.Fatalf("newsQuery(李昊) = %q", got)
 	}
-	if got := newsQuery("周杰伦"); got != "周杰伦" {
+	if got := newsQuery("周杰伦"); got != "周杰伦 歌手" {
 		t.Fatalf("newsQuery(周杰伦) = %q", got)
 	}
-	if got := newsQuery("大門一也"); got != "大門一也" {
+	if got := newsQuery("大門一也"); got != "大門一也 歌手" {
 		t.Fatalf("newsQuery(大門一也) = %q", got)
+	}
+	if got := newsQuery("Beyond"); got != "Beyond 音乐" {
+		t.Fatalf("newsQuery(Beyond) = %q", got)
+	}
+	if got := newsQuery("Guns N' Roses"); got != "Guns N' Roses" {
+		t.Fatalf("newsQuery(Guns N' Roses) = %q", got)
 	}
 
 	gateItems := []ActivityItem{
@@ -318,10 +324,38 @@ func TestNewsRelevanceFilter(t *testing.T) {
 		t.Fatalf("黃霑 folded filtered = %+v", huang)
 	}
 
-	// 三字及以上姓名不做行业冲突过滤，保留同名企业家等间接相关报道（如周杰伦代言的美邦）。
-	jay := filterNewsForArtist("周杰伦", []ActivityItem{{Title: "周杰伦也救不了的美邦", Summary: "A股休闲服饰第一股"}})
-	if len(jay) != 1 {
+	// 三字姓名同样要过滤同名不同人（如「张国荣」被普通人新闻蹭到）及明显无关的商业分析。
+	jay := filterNewsForArtist("周杰伦", []ActivityItem{
+		{Title: "周杰伦也救不了的美邦", Summary: "A股休闲服饰第一股"},
+		{Title: "周杰伦新专辑即将发布", Summary: "收录多首新歌"},
+	})
+	if len(jay) != 1 || !strings.Contains(jay[0].Title, "新专辑") {
 		t.Fatalf("周杰伦 filtered = %+v", jay)
+	}
+
+	beyond := filterNewsForArtist("Beyond", []ActivityItem{
+		{Title: "“海阔天空”Beyond乐队经典专场唱响李沧剧院", Summary: "倾情演唱了《光辉岁月》《海阔天空》等经典作品"},
+		{Title: "Beyond Power获红杉中国等天使轮投资", Summary: "运动科技品牌（深圳市齐昕动力科技有限公司）完成融资，红杉中国基金投资"},
+		{Title: "丰田bz3x纯电动SUV,能否成为市场新宠?", Summary: "丰田bZ系列(Beyond Zero)是品牌迈向零排放出行的新作"},
+		{Title: "心理恐怖《Backrooms: Beyond the Walls》开启抢先体验", Summary: "游戏支持1至4名玩家，Steam抢先体验"},
+		{Title: "《海阔天空》- Beyond", Summary: "黄家驹遗作，旋律大气，歌词写尽追逐梦想"},
+		{Title: "BeyondPower 发布新品", Summary: "科技公司新品"},
+	})
+	if len(beyond) != 2 || !strings.Contains(beyond[0].Title, "Beyond乐队") || !strings.Contains(beyond[1].Title, "《海阔天空》") {
+		t.Fatalf("Beyond filtered = %+v", beyond)
+	}
+
+	cheung := filterNewsForArtist("张国荣", []ActivityItem{
+		{Title: "遇见你丨老爹在,就是幸福!这对父女的日常看暖了很多人", Summary: "在张国荣这里，张天贵年过百岁，父亲始终智慧可靠，女儿..."},
+		{Title: "张国荣把帽子扔下台,观众扔了回来,他捡起来接着唱", Summary: "二十四岁的张国荣站在舞台中央，用歌声打动观众"},
+		{Title: "梅艳芳在酒店被陌生男人闯入,张国荣从此和她住有门相通的套间", Summary: "公司常安排他们同台演出，张国荣公开承认他们是舞台情侣"},
+		{Title: "张国荣王祖贤领衔主演电影", Summary: "虎扑影视资讯"},
+	})
+	if len(cheung) != 3 {
+		t.Fatalf("张国荣 filtered = %+v", cheung)
+	}
+	if !containsLatinPhrase("Beyond Zero", "Beyond") || containsLatinPhrase("BeyondPower", "Beyond") {
+		t.Fatal("containsLatinPhrase should respect Latin word boundaries")
 	}
 }
 

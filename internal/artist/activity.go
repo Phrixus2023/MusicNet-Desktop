@@ -57,7 +57,7 @@ type storedActivityFile struct {
 }
 
 // activityCacheVersion 是本地动态缓存的规则版本。旧版本缓存加载时会重新做资讯相关性过滤。
-const activityCacheVersion = 3
+const activityCacheVersion = 4
 
 const (
 	maxMergedNewsItems     = 20
@@ -473,8 +473,11 @@ func (s *Service) fetchNews(ctx context.Context, name string) ([]ActivityItem, e
 // newsQuery 返回资讯搜索关键词。两字中文姓名重名极多（例如“李昊”同时对应歌手、足球门将和企业家），
 // 追加“歌手”让搜索倾向音乐/娱乐领域；三字及以上或外文名保持原样，避免缩小召回范围。
 func newsQuery(name string) string {
-	if isShortHanName(name) {
+	if hasCJK(name) {
 		return name + " 歌手"
+	}
+	if isSingleLatinToken(name) {
+		return name + " 音乐"
 	}
 	return name
 }
@@ -490,13 +493,18 @@ func isShortHanName(name string) bool {
 	return n == 2
 }
 
-// 两字中文姓名的资讯需要排除其他行业同名人物：命中强冲突领域词且没有任何音乐/娱乐语境时丢弃。
+// 同名人物 / 分词误匹配的资讯需要排除：命中其他行业或普通人生活语境词，且没有任何音乐/娱乐语境时丢弃。
+// 英文常见单词歌手名（如 Beyond）额外要求必须有娱乐语境，避免匹配到汽车型号、游戏名等英文词组。
 var (
 	entertainmentContextTerms = []string{
 		"歌手", "歌曲", "新歌", "单曲", "专辑", "唱片", "演唱会", "巡演", "音乐会", "音乐节", "音乐", "乐队", "主唱",
 		"演唱", "献唱", "翻唱", "合唱", "歌词", "作曲", "作词", "编曲", "旋律", "MV", "舞台", "出道", "粉丝", "歌迷",
-		"偶像", "男团", "女团", "练习生", "经纪", "工作室", "演员", "电影", "电视剧", "网剧", "综艺", "节目", "导演",
-		"编剧", "红毯", "颁奖", "热搜", "娱乐", "明星", "剧组", "杀青", "开播",
+		"偶像", "男团", "女团", "练习生", "经纪", "工作室", "演员", "电影", "电视剧", "网剧", "影视", "主演", "出演",
+		"参演", "演技", "角色", "荧幕", "银幕", "票房", "上映", "首映", "定档", "预告", "剧集", "综艺", "节目", "导演",
+		"编剧", "红毯", "颁奖", "热搜", "娱乐", "明星", "剧组", "杀青", "开播", "乐坛", "歌坛", "金曲", "摇滚", "民谣",
+		"说唱", "嘻哈", "爵士", "古典", "配乐", "原声", "OST", "制作人", "EP", "乐迷", "影迷", "成员", "吉他手", "贝斯手",
+		"鼓手", "键盘手", "表演", "演出", "复出", "重组", "合体", "缅怀", "纪念", "遗作", "忌日", "冥诞", "亮相", "现身",
+		"造型", "穿搭", "代言", "时尚", "写真", "海报",
 	}
 	otherDomainConflictTerms = []string{
 		"足球", "篮球", "排球", "网球", "乒乓", "球员", "门将", "前锋", "中场", "后卫", "主教练", "教练", "球队", "俱乐部",
@@ -504,7 +512,14 @@ var (
 		"赛场", "比分", "绝杀", "首发", "替补", "国足", "国奥", "国安", "申花", "海港",
 		"董事长", "集团", "公司", "企业", "党委", "书记", "市长", "省长", "主席", "部长", "主任", "委员", "政府", "管委会",
 		"会见", "座谈", "调研", "会议", "公示", "任命", "教授", "院士", "研究院", "大学", "医院", "医生", "股市", "股票",
-		"基金", "证券", "银行", "上市", "总裁", "CEO", "总经理",
+		"基金", "证券", "银行", "上市", "A股", "港股", "美股", "总裁", "CEO", "总经理",
+		"融资", "投资", "天使轮", "估值", "创业", "创始人", "营收", "净利", "市值", "股价", "股东", "控股", "子公司",
+		"分公司", "总部", "工厂", "产业", "制造业", "供应链", "销量", "市场份额", "科技", "有限公司", "品牌", "产品",
+		"汽车", "车型", "SUV", "轿车", "电动车", "新能源", "车企", "丰田", "本田", "日产", "大众", "宝马", "奔驰", "特斯拉",
+		"比亚迪", "轮胎", "发动机", "驾驶", "车主", "试驾", "座舱", "游戏", "Steam", "玩家", "电竞", "显卡", "芯片",
+		"处理器", "手机", "平板", "电脑", "人工智能", "大模型", "机器人", "软件",
+		"父亲", "母亲", "女儿", "儿子", "爸爸", "妈妈", "老爹", "老人", "百岁", "父女", "父子", "村民", "居民", "市民",
+		"群众", "患者", "老师", "教师", "学生", "同学", "丈夫", "妻子", "家庭", "警方", "公安", "法院", "判决", "案件",
 	}
 )
 
@@ -538,25 +553,107 @@ var tradToSimp = func() map[rune]rune {
 	return m
 }()
 
-// filterNewsForArtist 只保留确实提到该歌手、且不是明显属于其他行业同名人物/搜索分词误匹配的资讯。
+func isLatinScriptName(name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return false
+	}
+	hasLetter := false
+	for _, r := range name {
+		if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r) {
+			return false
+		}
+		if unicode.IsLetter(r) {
+			hasLetter = true
+		}
+	}
+	return hasLetter
+}
+
+// isSingleLatinToken 判断是否为单个英文单词式的歌手名（如 Beyond、Adele、Pink）。
+// 这类名字常与普通英文词组撞车（Beyond Zero、Beyond Power、Beyond the Walls），需要更严格的语境过滤。
+func isSingleLatinToken(name string) bool {
+	if !isLatinScriptName(name) {
+		return false
+	}
+	tokens := 0
+	inToken := false
+	for _, r := range strings.TrimSpace(name) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			if !inToken {
+				tokens++
+				inToken = true
+			}
+		} else {
+			inToken = false
+		}
+	}
+	return tokens == 1
+}
+
+func isLatinWordRune(r rune) bool {
+	return unicode.Is(unicode.Latin, r) || unicode.IsDigit(r)
+}
+
+// containsLatinPhrase 按完整单词/词组匹配英文名，避免 Beyond 命中 BeyondPower 这类粘连词。
+func containsLatinPhrase(text, phrase string) bool {
+	hay := strings.ToLower(text)
+	needle := strings.ToLower(strings.TrimSpace(phrase))
+	if needle == "" {
+		return false
+	}
+	from := 0
+	for {
+		i := strings.Index(hay[from:], needle)
+		if i < 0 {
+			return false
+		}
+		i += from
+		end := i + len(needle)
+		leftOK := true
+		if i > 0 {
+			r, _ := utf8.DecodeLastRuneInString(hay[:i])
+			leftOK = !isLatinWordRune(r)
+		}
+		rightOK := true
+		if end < len(hay) {
+			r, _ := utf8.DecodeRuneInString(hay[end:])
+			rightOK = !isLatinWordRune(r)
+		}
+		if leftOK && rightOK {
+			return true
+		}
+		from = i + 1
+	}
+}
+
+func newsTextMentionsArtist(text, name, key string) bool {
+	if isLatinScriptName(name) {
+		return containsLatinPhrase(text, name)
+	}
+	return key != "" && strings.Contains(normName(foldName(text)), key)
+}
+
+// filterNewsForArtist 只保留确实提到该歌手、且不是明显属于其他行业/普通同名人物或搜索分词误匹配的资讯。
 func filterNewsForArtist(name string, items []ActivityItem) []ActivityItem {
 	out := make([]ActivityItem, 0, len(items))
 	key := normName(foldName(name))
 	if key == "" {
 		return out
 	}
-	short := isShortHanName(name)
+	singleLatin := isSingleLatinToken(name)
 	for _, it := range items {
-		titleKey := normName(foldName(it.Title))
-		summaryKey := normName(foldName(it.Summary))
-		if !strings.Contains(titleKey, key) && !strings.Contains(summaryKey, key) {
+		if !newsTextMentionsArtist(it.Title, name, key) && !newsTextMentionsArtist(it.Summary, name, key) {
 			continue
 		}
-		if short {
-			corpus := it.Title + " " + it.Summary
-			if containsAnyTerm(corpus, otherDomainConflictTerms) && !containsAnyTerm(corpus, entertainmentContextTerms) {
-				continue
-			}
+		corpus := it.Title + " " + it.Summary
+		hasEntertainment := containsAnyTerm(corpus, entertainmentContextTerms)
+		if singleLatin && !hasEntertainment {
+			// 单个英文单词名必须出现音乐/娱乐语境，过滤汽车型号、游戏名、商业品牌等英文词组。
+			continue
+		}
+		if containsAnyTerm(corpus, otherDomainConflictTerms) && !hasEntertainment {
+			continue
 		}
 		out = append(out, it)
 	}
