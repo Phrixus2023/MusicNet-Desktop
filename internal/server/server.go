@@ -90,6 +90,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/artist/links", s.handleArtistLinks)
 	s.mux.HandleFunc("POST /api/artist/links", s.handleArtistLinkBind)
 	s.mux.HandleFunc("GET /api/artist/activity", s.handleArtistActivity)
+	s.mux.HandleFunc("GET /api/activity/feed", s.handleActivityFeed)
 	s.mux.HandleFunc("GET /api/radio/stations", s.handleRadioStations)
 	s.mux.HandleFunc("GET /api/radio/stream/{id}", s.handleRadioStream)
 	s.mux.HandleFunc("GET /api/radio/hls/{id}/index.m3u8", s.handleRadioHLSManifest)

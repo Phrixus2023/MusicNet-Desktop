@@ -176,6 +176,67 @@ func (s *Service) Activity(ctx context.Context, rawName string, refresh bool) Ac
 	return copyActivity(act)
 }
 
+// Activities 按歌手名批量获取近期动态（保持输入顺序并去重）。
+// 同一时间最多并发 concurrency 个歌手的抓取，逐个歌手仍复用 30 分钟本地缓存；
+// refresh=true 时强制刷新每个歌手。用于「动态」页汇总收藏与歌单里的全部歌手。
+func (s *Service) Activities(ctx context.Context, rawNames []string, refresh bool, concurrency int) []Activity {
+	if concurrency <= 0 {
+		concurrency = 6
+	}
+	names := make([]string, 0, len(rawNames))
+	seen := map[string]bool{}
+	for _, raw := range rawNames {
+		name := CleanName(raw)
+		if name == "" {
+			continue
+		}
+		key := normName(name)
+		if key == "" {
+			key = name
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		names = append(names, name)
+	}
+	out := make([]Activity, len(names))
+	if len(names) == 0 {
+		return out
+	}
+	if concurrency > len(names) {
+		concurrency = len(names)
+	}
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for w := 0; w < concurrency; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				out[i] = s.Activity(ctx, names[i], refresh)
+			}
+		}()
+	}
+	for i := range names {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+	for i := range out {
+		if out[i].Name == "" {
+			out[i].Name = names[i]
+		}
+		if out[i].News == nil {
+			out[i].News = []ActivityItem{}
+		}
+		if out[i].Releases == nil {
+			out[i].Releases = []ReleaseItem{}
+		}
+	}
+	return out
+}
+
 func (s *Service) saveActivityLocked() {
 	b, err := json.MarshalIndent(storedActivityFile{Activities: s.activities}, "", "  ")
 	if err != nil {

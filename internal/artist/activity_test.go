@@ -201,6 +201,51 @@ func TestActivityFallsBackToBaiduAndPartial(t *testing.T) {
 	}
 }
 
+func TestActivitiesConcurrentAndDedupe(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ns":
+			atomic.AddInt32(&calls, 1)
+			q := r.URL.Query().Get("q")
+			_, _ = w.Write([]byte(`<html><body><ul><li class="res-list" data-url="https://example.com/news/1"><a href="https://example.com/news/1"><h3 class="g-title">` + q + ` 近期动态</h3><cite class="sitename">测试来源</cite><span class="time">昨天</span></a></li></ul></body></html>`))
+		case "/search/get/web":
+			_ = writeTestJSON(w, map[string]any{"result": map[string]any{"artists": []any{}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	s, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.newsBase = srv.URL + "/ns"
+	s.baiduNewsBase = srv.URL + "/baidu"
+	s.neBase = srv.URL
+	s.client = srv.Client()
+
+	acts := s.Activities(context.Background(), []string{"周杰伦 / 费玉清", "Radiohead", "周杰伦"}, false, 2)
+	if len(acts) != 2 {
+		t.Fatalf("got %d activities, want 2 deduped artists", len(acts))
+	}
+	if acts[0].Name != "周杰伦" || acts[1].Name != "Radiohead" {
+		t.Fatalf("unexpected order/names: %q, %q", acts[0].Name, acts[1].Name)
+	}
+	if len(acts[0].News) != 1 || acts[0].News[0].Title != "周杰伦 近期动态" {
+		t.Fatalf("unexpected first artist news: %+v", acts[0].News)
+	}
+	if calls != 2 {
+		t.Fatalf("news calls = %d, want 2", calls)
+	}
+	// 再次批量获取命中缓存，不再发起网络请求。
+	_ = s.Activities(context.Background(), []string{"周杰伦", "Radiohead"}, false, 2)
+	if calls != 2 {
+		t.Fatalf("cache miss: news calls = %d", calls)
+	}
+}
+
 func TestLiveActivity(t *testing.T) {
 	if os.Getenv("MUSICNET_LIVE_TEST") != "1" {
 		t.Skip("set MUSICNET_LIVE_TEST=1 to run live artist activity test")
