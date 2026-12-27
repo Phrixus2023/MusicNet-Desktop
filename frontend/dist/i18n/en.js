@@ -567,7 +567,7 @@ window.I18N_DICTS.en = {
   "已移出歌单（这首歌没有本地缓存文件）": "Removed from playlist (this track has no local cached file)",
   "界面风格": "Interface style",
   "经典深色": "Classic Dark",
-  "Smooth 玻璃": "Smooth Glass",
+  "透明玻璃": "Transparent Glass",
   "云白亮色": "Cloud Light",
   "作者动态": "Artist activity",
   "正在汇总近期资讯与作品…": "Gathering recent news and releases…",

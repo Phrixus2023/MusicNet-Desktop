@@ -567,7 +567,7 @@ window.I18N_DICTS.es = {
   "已移出歌单（这首歌没有本地缓存文件）": "Quitado de la lista (esta canción no tiene archivo en caché local)",
   "界面风格": "Estilo de interfaz",
   "经典深色": "Oscuro clásico",
-  "Smooth 玻璃": "Cristal Smooth",
+  "透明玻璃": "Cristal transparente",
   "云白亮色": "Claro Nube",
   "作者动态": "Actividad del artista",
   "正在汇总近期资讯与作品…": "Recopilando noticias y lanzamientos recientes…",

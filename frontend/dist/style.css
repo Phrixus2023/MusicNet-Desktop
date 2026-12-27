@@ -998,7 +998,7 @@ body[data-skin="smooth"] .feed-item-main:hover .feed-item-title { color: #a9fff0
 .help-doc hr { border: 0; border-top: 1px solid var(--line-soft); margin: 14px 0; }
 
 /* ============================================================
-   Smooth 风格（借鉴 fursonek/smooth 的玻璃岛与胶囊播放器体验）
+   透明玻璃风格（内部 id 仍为 smooth，借鉴 fursonek/smooth 的玻璃岛与胶囊播放器体验）
    通过侧栏底部「界面风格」切换；默认仍是经典深色。
    ============================================================ */
 .style-swatch {
@@ -1041,23 +1041,8 @@ body[data-skin="smooth"] {
   font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
 }
 
-/* 随壁纸色彩流动的氛围背景（Smooth 的玻璃会吸收壁纸颜色） */
-body[data-skin="smooth"]::before {
-  content: "";
-  position: fixed; inset: -12%; z-index: 0; pointer-events: none;
-  background:
-    radial-gradient(36% 42% at 16% 22%, rgba(84, 205, 255, .40), transparent 72%),
-    radial-gradient(38% 44% at 84% 16%, rgba(255, 142, 190, .28), transparent 72%),
-    radial-gradient(44% 46% at 74% 84%, rgba(103, 236, 213, .28), transparent 72%),
-    radial-gradient(36% 40% at 22% 84%, rgba(150, 126, 255, .34), transparent 72%),
-    #070a15;
-  filter: saturate(1.12);
-  animation: smoothDrift 26s ease-in-out infinite alternate;
-}
-@keyframes smoothDrift {
-  0% { transform: translate3d(-1.5%, -1%, 0) scale(1.02); }
-  100% { transform: translate3d(1.5%, 1.2%, 0) scale(1.07); }
-}
+/* 随壁纸色彩流动的氛围背景（透明玻璃的玻璃会吸收壁纸颜色）
+   背景层与缓慢无缝循环动画定义在文件末尾的透明玻璃窗口块中。 */
 body[data-skin="smooth"] #app {
   position: relative; z-index: 1;
   padding: 14px;
@@ -1350,7 +1335,8 @@ body[data-skin="smooth"] .np-tab.on { background: linear-gradient(135deg, rgba(2
   body.desktop[data-skin="smooth"] .win-drag { left: 218px; right: 12px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  body[data-skin="smooth"]::before { animation: none; }
+  body[data-skin="smooth"] #app::before,
+  body[data-skin="smooth"] #app::after { animation: none; }
   body[data-skin="smooth"].is-playing .sm-wave i { animation: none; transform: scaleY(.7); }
   body[data-skin="smooth"] .pl-card,
   body[data-skin="smooth"] .radio-card,
@@ -1371,7 +1357,8 @@ body[data-skin="smooth"] .np-tab.on { background: linear-gradient(135deg, rgba(2
 }
 
 /* 最大化/还原动画期间暂停背景漂移与大面积毛玻璃模糊，保证窗口动画顺滑；动画结束后立即恢复完整玻璃效果 */
-body[data-skin="smooth"].win-animating::before { animation-play-state: paused; }
+body[data-skin="smooth"].win-animating #app::before,
+body[data-skin="smooth"].win-animating #app::after { animation-play-state: paused; }
 body[data-skin="smooth"].win-animating .side,
 body[data-skin="smooth"].win-animating .main,
 body[data-skin="smooth"].win-animating .player {
@@ -1874,14 +1861,40 @@ body[data-skin="smooth"]::before,
 body[data-skin="light"]::before { display: none; }
 body[data-skin="smooth"] #app {
   overflow: hidden;
+  isolation: isolate;
+  background: #070a15;
+}
+/* 透明玻璃的动态氛围背景：两层大于窗口的色晕分别顺/逆时针缓慢自转，
+   0° 与 360° 画面完全一致，因此首尾无缝且不会在循环点反向顿挫 */
+body[data-skin="smooth"] #app::before,
+body[data-skin="smooth"] #app::after {
+  content: "";
+  position: absolute;
+  left: 50%; top: 50%;
+  width: 160vmax; height: 160vmax;
+  pointer-events: none;
+  z-index: -1;
+  will-change: transform;
+}
+body[data-skin="smooth"] #app::before {
   background:
-    radial-gradient(36% 42% at 16% 22%, rgba(84, 205, 255, .40), transparent 72%),
-    radial-gradient(38% 44% at 84% 16%, rgba(255, 142, 190, .28), transparent 72%),
-    radial-gradient(44% 46% at 74% 84%, rgba(103, 236, 213, .28), transparent 72%),
-    radial-gradient(36% 40% at 22% 84%, rgba(150, 126, 255, .34), transparent 72%),
+    radial-gradient(34% 34% at 24% 30%, rgba(84, 205, 255, .42), transparent 72%),
+    radial-gradient(28% 28% at 76% 20%, rgba(255, 142, 190, .30), transparent 72%),
+    radial-gradient(36% 36% at 70% 74%, rgba(103, 236, 213, .30), transparent 72%),
+    radial-gradient(28% 28% at 26% 78%, rgba(150, 126, 255, .36), transparent 72%),
     #070a15;
-  background-size: 130% 130%;
-  animation: appBgDrift 26s ease-in-out infinite alternate;
+  animation: appBgOrbit 150s linear infinite;
+}
+body[data-skin="smooth"] #app::after {
+  background:
+    radial-gradient(30% 30% at 50% 34%, rgba(90, 145, 255, .20), transparent 72%),
+    radial-gradient(28% 28% at 44% 68%, rgba(255, 170, 120, .10), transparent 74%);
+  mix-blend-mode: screen;
+  animation: appBgOrbit 240s linear infinite reverse;
+}
+@keyframes appBgOrbit {
+  from { transform: translate(-50%, -50%) rotate(0deg); }
+  to { transform: translate(-50%, -50%) rotate(360deg); }
 }
 body[data-skin="light"] #app {
   overflow: hidden;
@@ -1899,7 +1912,8 @@ body[data-skin="light"] #app {
   100% { background-position: 100% 100%; }
 }
 @media (prefers-reduced-motion: reduce) {
-  body[data-skin="smooth"] #app,
+  body[data-skin="smooth"] #app::before,
+  body[data-skin="smooth"] #app::after { animation: none; }
   body[data-skin="light"] #app { animation: none; }
 }
 

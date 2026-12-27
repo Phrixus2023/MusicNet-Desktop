@@ -65,7 +65,7 @@
   const SYSTEM_LANG = 'system';
   const UI_STYLES = [
     { id: 'default', label: '经典深色' },
-    { id: 'smooth', label: 'Smooth 玻璃' },
+    { id: 'smooth', label: '透明玻璃' },
     { id: 'light', label: '云白亮色' },
   ];
   const UI_STYLE_KEY = 'musicnet.uiStyle';
