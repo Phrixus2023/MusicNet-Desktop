@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -62,20 +63,23 @@ type Service struct {
 	mbMu   sync.Mutex
 	mbNext time.Time
 
-	newsMu              sync.Mutex
-	toutiaoBlockedUntil time.Time
+	newsMu            sync.Mutex
+	baiduBlockedUntil time.Time
+	baiduMu           sync.Mutex
+	baiduNext         time.Time
+	baiduWarmOnce     sync.Once
 
-	mbBase          string
-	neBase          string
-	toutiaoNewsBase string
-	newsBase        string
-	eventBase       string
+	mbBase        string
+	neBase        string
+	newsBase      string
+	baiduNewsBase string
+	eventBase     string
 }
 
 const (
 	defaultMBBase = "https://musicbrainz.org/ws/2"
 	defaultNEBase = "https://music.163.com/api"
-	mbUserAgent   = "MusicNet-Desktop/0.1.90 (https://github.com/Phrixus2023/MusicNet-Desktop)"
+	mbUserAgent   = "MusicNet-Desktop/0.1.91 (https://github.com/Phrixus2023/MusicNet-Desktop)"
 )
 
 // Open 打开（或创建）数据目录下的歌手主页缓存。
@@ -83,12 +87,13 @@ func Open(dataDir string, logf func(format string, args ...any)) (*Service, erro
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
+	jar, _ := cookiejar.New(nil)
 	s := &Service{
 		path:               filepath.Join(dataDir, "artist_links.json"),
 		profiles:           map[string]*Profile{},
 		activityPath:       filepath.Join(dataDir, "artist_activity.json"),
 		activities:         map[string]*Activity{},
-		client:             &http.Client{Timeout: 8 * time.Second},
+		client:             &http.Client{Timeout: 8 * time.Second, Jar: jar},
 		logf:               logf,
 		now:                time.Now,
 		cacheTTL:           14 * 24 * time.Hour,
@@ -96,8 +101,8 @@ func Open(dataDir string, logf func(format string, args ...any)) (*Service, erro
 		activityPartialTTL: 8 * time.Minute,
 		mbBase:             defaultMBBase,
 		neBase:             defaultNEBase,
-		toutiaoNewsBase:    defaultToutiaoNewsBase,
 		newsBase:           defaultNewsBase,
+		baiduNewsBase:      defaultBaiduNewsBase,
 		eventBase:          defaultEventBase,
 	}
 	if b, err := os.ReadFile(s.path); err == nil && len(b) > 0 {

@@ -1171,11 +1171,11 @@
         releases.push({ ...r, artist: name, avatar });
       });
     });
-    const newsRank = (n) => (n && n.kind === 'event' ? 0 : n && n.kind === 'notice' ? 1 : 2);
+    const newsRank = (n) => (n && (n.kind === 'event' || n.kind === 'notice') ? 1 : 0);
     news.sort((x, y) => {
       const rx = newsRank(x), ry = newsRank(y);
       if (rx !== ry) return rx - ry;
-      if (rx < 2) {
+      if (rx === 1) {
         const d = String(x.date || '').localeCompare(String(y.date || ''));
         if (d) return d;
         return x._ord - y._ord;

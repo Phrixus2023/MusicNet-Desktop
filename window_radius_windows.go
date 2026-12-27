@@ -41,7 +41,7 @@ type windowCornerState struct {
 var winCorner windowCornerState
 
 // 主线已切换到 WebView2 CompositionController 透明合成壳：
-// 外沿圆角由页面 CSS（#app 24px）负责，系统级 SetWindowRgn / DWM 圆角不再参与，
+// 外沿圆角由页面 CSS（玻璃/亮色 24px，经典深色 10px）负责，系统级 SetWindowRgn / DWM 圆角不再参与，
 // 否则硬裁剪或 DWM 原生圆角会覆盖页面的抗锯齿圆角与透明像素。
 const compositionShellEnabled = true
 

@@ -70,7 +70,7 @@ type storedActivityFile struct {
 }
 
 // activityCacheVersion 是本地动态缓存的规则版本。旧版本缓存加载时会重新做资讯相关性过滤。
-const activityCacheVersion = 11
+const activityCacheVersion = 12
 
 // 动态资讯只做短期本地缓存，不作为长期资料库保存。
 // 超过保留期的歌手动态会在启动与写入缓存时自动清理，长时间未访问的旧条目不再占用磁盘。
@@ -353,34 +353,79 @@ func (s *Service) ImportRemote(remotes []Activity) bool {
 }
 
 const (
-	defaultToutiaoNewsBase = "https://m.toutiao.com/search/"
-	defaultNewsBase        = "https://news.so.com/ns"
-	defaultEventBase       = "https://www.df962388.com"
-	maxNewsItems           = 10
-	maxReleaseItems        = 6
-	maxSummaryRunes        = 220
-	newsUserAgent          = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-	toutiaoMobileUA        = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
+	defaultNewsBase      = "https://news.so.com/ns"
+	defaultBaiduNewsBase = "https://www.baidu.com/s"
+	defaultEventBase     = "https://www.df962388.com"
+	maxNewsItems         = 10
+	maxReleaseItems      = 6
+	maxSummaryRunes      = 220
+	newsUserAgent        = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 )
 
 var (
-	htmlTagRe        = regexp.MustCompile(`<[^>]*>`)
-	errToutiaoVerify = errors.New("今日头条触发安全验证")
+	htmlTagRe     = regexp.MustCompile(`<[^>]*>`)
+	baiduSDataRe  = regexp.MustCompile(`(?s)<!--s-data:(\{.*?\})-->`)
+	errBaiduBlock = errors.New("百度资讯触发安全验证")
 )
 
-// 今日头条触发滑块验证后短暂暂停该源，避免继续并发请求扩大风控；期间直接走 360 兜底。
-const toutiaoBlockDuration = 5 * time.Minute
+// 百度资讯触发风控后短暂暂停，避免继续并发请求扩大风控；期间改走 360 资讯兜底。
+const baiduBlockDuration = 10 * time.Minute
 
-func (s *Service) toutiaoInCooldown() bool {
-	s.newsMu.Lock()
-	defer s.newsMu.Unlock()
-	return s.now().Before(s.toutiaoBlockedUntil)
+// 真实百度搜索会按请求频率触发安全验证：串行化查询并保持至少 1.5 秒间隔，
+// 同时复用 Cookie（先访问一次首页获取 BAIDUID），尽量贴近浏览器正常访问节奏。
+const baiduMinInterval = 1500 * time.Millisecond
+
+func (s *Service) isRealBaidu(base string) bool {
+	return strings.Contains(strings.ToLower(base), "baidu.com")
 }
 
-func (s *Service) blockToutiao() {
+func (s *Service) warmBaiduCookies(ctx context.Context) {
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(rctx, http.MethodGet, "https://www.baidu.com/", nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("User-Agent", newsUserAgent)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 256<<10))
+	_ = resp.Body.Close()
+}
+
+func (s *Service) waitBaiduSlot(ctx context.Context) error {
+	s.baiduMu.Lock()
+	defer s.baiduMu.Unlock()
+	if d := time.Until(s.baiduNext); d > 0 {
+		t := time.NewTimer(d)
+		defer t.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+		}
+	}
+	s.baiduNext = time.Now().Add(baiduMinInterval)
+	return nil
+}
+
+func (s *Service) baiduInCooldown() bool {
 	s.newsMu.Lock()
-	s.toutiaoBlockedUntil = s.now().Add(toutiaoBlockDuration)
-	s.newsMu.Unlock()
+	defer s.newsMu.Unlock()
+	return s.now().Before(s.baiduBlockedUntil)
+}
+
+func (s *Service) blockBaidu() bool {
+	s.newsMu.Lock()
+	defer s.newsMu.Unlock()
+	now := s.now()
+	first := !now.Before(s.baiduBlockedUntil)
+	s.baiduBlockedUntil = now.Add(baiduBlockDuration)
+	return first
 }
 
 func copyActivity(a *Activity) Activity {
@@ -658,7 +703,7 @@ func (s *Service) fetchNews(ctx context.Context, name string) ([]ActivityItem, e
 		eventErr   error
 		evWG       sync.WaitGroup
 	)
-	if strings.TrimSpace(s.eventBase) != "" {
+	if strings.TrimSpace(s.eventBase) != "" && !skipEventNewsSearch(name) {
 		evWG.Add(1)
 		go func() {
 			defer evWG.Done()
@@ -683,39 +728,45 @@ func (s *Service) fetchNews(ctx context.Context, name string) ([]ActivityItem, e
 	return sortActivityItems(filterRecentNews(combined, s.now())), nil
 }
 
-// fetchGeneralNews 获取普通资讯：优先今日头条公开搜索页，抓取失败或没有近期相关结果时回退 360 资讯。
+// fetchGeneralNews 获取普通资讯：优先百度资讯搜索，失败或没有近期相关结果时回退 360 资讯。
 func (s *Service) fetchGeneralNews(ctx context.Context, name string) ([]ActivityItem, error) {
-	var toutiaoErr error
-	toutiaoOK := false
-	if base := strings.TrimSpace(s.toutiaoNewsBase); base != "" && !s.toutiaoInCooldown() {
-		items, err := s.fetchToutiaoNews(ctx, name)
+	recentRelevant := func(items []ActivityItem) []ActivityItem {
+		return filterRecentNews(filterNewsForArtist(name, items), s.now())
+	}
+	var baiduOK bool
+	var baiduErr error
+	if base := strings.TrimSpace(s.baiduNewsBase); base != "" && !s.baiduInCooldown() {
+		items, err := s.fetchBaiduNews(ctx, name)
 		if err != nil {
-			toutiaoErr = err
-			if errors.Is(err, errToutiaoVerify) {
-				s.blockToutiao()
-				s.logf("[artist] 今日头条搜索触发安全验证，暂停今日头条源 %s，期间改用360资讯兜底", toutiaoBlockDuration)
-			} else {
-				s.logf("[artist] 今日头条搜索 %s 失败，改用360资讯兜底: %v", name, err)
+			baiduErr = err
+			if errors.Is(err, errBaiduBlock) {
+				if s.blockBaidu() {
+					s.logf("[artist] 百度资讯搜索触发安全验证，暂停百度资讯源 %s，期间改用360资讯兜底", baiduBlockDuration)
+				}
 			}
 		} else {
-			toutiaoOK = true
-			if filtered := filterNewsForArtist(name, items); len(filtered) > 0 {
+			baiduOK = true
+			if filtered := recentRelevant(items); len(filtered) > 0 {
 				return filtered, nil
 			}
 		}
+	} else if base != "" {
+		baiduErr = errors.New("百度资讯冷却中")
+	} else {
+		baiduErr = errors.New("未配置百度资讯地址")
 	}
 	items360, err360 := s.fetch360News(ctx, name)
 	if err360 == nil {
-		return filterNewsForArtist(name, items360), nil
-	}
-	if toutiaoOK {
-		// 今日头条已成功响应，只是没有符合最近一周窗口的结果；兜底源失败时不标记为部分失败。
+		if filtered := recentRelevant(items360); len(filtered) > 0 {
+			return filtered, nil
+		}
+		// 至少一个来源正常响应但没有近期结果，不把另一个来源的风控误判为部分失败。
 		return []ActivityItem{}, nil
 	}
-	if toutiaoErr != nil {
-		return nil, fmt.Errorf("今日头条: %v; 360资讯: %v", toutiaoErr, err360)
+	if baiduOK {
+		return []ActivityItem{}, nil
 	}
-	return nil, fmt.Errorf("360资讯: %v", err360)
+	return nil, fmt.Errorf("百度资讯: %v; 360资讯: %v", baiduErr, err360)
 }
 
 // newsQuery 返回资讯搜索关键词。两字中文姓名重名极多（例如“李昊”同时对应歌手、足球门将和企业家），
@@ -928,6 +979,22 @@ func specialTextMentionsArtist(text, name, key string) bool {
 	return false
 }
 
+// genericEventSearchNames 是歌单元数据中常见的合集名、演奏形式或泛化词：
+// 用它们搜索演出会命中场馆名、活动标题里的普通词（如「幸福蓝海影城」「重庆群星剧院」），因此跳过演出源。
+var genericEventSearchNames = map[string]bool{
+	"群星": true, "群星合唱": true, "群星合辑": true, "群星演唱": true, "合辑": true, "精选": true,
+	"未知": true, "未知歌手": true, "网络歌手": true, "童声合唱": true, "合唱": true,
+	"纯音乐": true, "轻音乐": true, "背景音乐": true, "经典老歌": true, "原声": true, "原声带": true,
+	"ost": true, "various artists": true, "va": true, "幸福": true, "春天": true,
+	"gala": true, "live": true, "music": true, "band": true, "show": true, "blue": true,
+}
+
+func skipEventNewsSearch(name string) bool {
+	key := strings.ToLower(strings.TrimSpace(foldName(name)))
+	key = strings.Join(strings.Fields(key), " ")
+	return genericEventSearchNames[key]
+}
+
 func newsTextMentionsArtist(text, name, key string) bool {
 	if isLatinScriptName(name) {
 		return containsLatinPhrase(text, name)
@@ -991,8 +1058,12 @@ func filterActivityItemsForArtist(name string, items []ActivityItem) []ActivityI
 	}
 	filteredSpecial := make([]ActivityItem, 0, len(special))
 	key := ActivityNameKey(name)
+	if skipEventNewsSearch(name) {
+		special = nil
+	}
 	for _, it := range special {
-		if specialTextMentionsArtist(it.Title+" "+it.Summary, name, key) {
+		// 只匹配标题：演出摘要里是场馆/票价，场馆名带「幸福」「群星」「Blue」等词会造成大量无关演出。
+		if specialTextMentionsArtist(it.Title, name, key) {
 			filteredSpecial = append(filteredSpecial, it)
 		}
 	}
@@ -1284,224 +1355,84 @@ func extract360Item(li *xhtml.Node) (ActivityItem, bool) {
 	}, true
 }
 
-func (s *Service) fetchToutiaoNews(ctx context.Context, name string) ([]ActivityItem, error) {
-	base := strings.TrimRight(strings.TrimSpace(s.toutiaoNewsBase), "/")
+type baiduNewsRaw struct {
+	Title      string `json:"title"`
+	TitleURL   string `json:"titleUrl"`
+	Summary    string `json:"summary"`
+	DispTime   string `json:"dispTime"`
+	SourceName string `json:"sourceName"`
+	Rtses      string `json:"rtses"`
+}
+
+func (s *Service) fetchBaiduNews(ctx context.Context, name string) ([]ActivityItem, error) {
+	base := strings.TrimRight(strings.TrimSpace(s.baiduNewsBase), "/")
 	if base == "" {
-		return nil, errors.New("未配置今日头条搜索地址")
+		return nil, errors.New("未配置百度资讯搜索地址")
 	}
 	q := url.Values{}
-	q.Set("keyword", newsQuery(name))
-	q.Set("pd", "information")
-	rawURL := base + "/?" + q.Encode()
+	q.Set("tn", "news")
+	q.Set("rtt", "1")
+	q.Set("bsst", "1")
+	q.Set("cl", "2")
+	q.Set("wd", newsQuery(name))
+	rawURL := base + "?" + q.Encode()
+	if s.isRealBaidu(base) {
+		s.baiduWarmOnce.Do(func() { s.warmBaiduCookies(ctx) })
+		if err := s.waitBaiduSlot(ctx); err != nil {
+			return nil, err
+		}
+	}
 	body, err := s.getHTML(ctx, rawURL, map[string]string{
-		"User-Agent":      toutiaoMobileUA,
+		"User-Agent":      newsUserAgent,
 		"Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
 		"Accept-Language": "zh-CN,zh;q=0.9",
-		"Referer":         "https://m.toutiao.com/",
+		"Referer":         "https://www.baidu.com/",
 	}, 6*time.Second)
 	if err != nil {
 		return nil, err
 	}
-	return parseToutiaoNewsHTML(string(body))
+	return parseBaiduNewsHTML(string(body))
 }
 
-type toutiaoCardEnvelope struct {
-	Data map[string]any `json:"data"`
-}
-
-// parseToutiaoNewsHTML 解析今日头条搜索页（pd=information）服务端返回的卡片数据。
-// 每条结果放在 <script data-druid-card-data-id="..." type="application/json"> 的 JSON 中。
-func parseToutiaoNewsHTML(page string) ([]ActivityItem, error) {
-	if strings.Contains(page, `"challenge_code"`) || strings.Contains(page, "window.isCheating=1") || strings.Contains(page, "滑块验证") {
-		return nil, errToutiaoVerify
+// parseBaiduNewsHTML 从百度资讯页内嵌的 <!--s-data:{...}--> 注释中提取结果。
+func parseBaiduNewsHTML(page string) ([]ActivityItem, error) {
+	if strings.Contains(page, "安全验证码") || strings.Contains(page, "wappass.baidu.com") {
+		return nil, errBaiduBlock
 	}
-	doc, err := xhtml.Parse(strings.NewReader(page))
-	if err != nil {
-		return nil, err
-	}
+	matches := baiduSDataRe.FindAllStringSubmatch(page, -1)
 	var items []ActivityItem
-	var walk func(*xhtml.Node)
-	walk = func(n *xhtml.Node) {
-		if n.Type == xhtml.ElementNode && strings.EqualFold(n.Data, "script") {
-			switch {
-			case attrVal(n, "data-druid-card-data-id") != "":
-				if it, ok := parseToutiaoCard(rawScriptText(n)); ok {
-					items = appendUniqueActivity(items, it)
-				}
-			case attrVal(n, "data-for") == "ala-data":
-				if it, ok := parseToutiaoAlaData(rawScriptText(n)); ok {
-					items = appendUniqueActivity(items, it)
-				}
-			}
+	for _, m := range matches {
+		if len(m) < 2 {
+			continue
 		}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			walk(c)
+		var raw baiduNewsRaw
+		if json.Unmarshal([]byte(m[1]), &raw) != nil {
+			continue
+		}
+		title := stripInline(raw.Title)
+		link, err := resolveExternalURL(raw.TitleURL, "https://www.baidu.com/")
+		if title == "" || err != nil {
+			continue
+		}
+		src := strings.TrimSpace(raw.SourceName)
+		if src == "" {
+			src = strings.TrimSpace(raw.Rtses)
+		}
+		items = appendUniqueActivity(items, ActivityItem{
+			Title:   truncateRunes(title, 160),
+			URL:     link,
+			Source:  truncateRunes(cleanText(src), 30),
+			Time:    truncateRunes(cleanText(raw.DispTime), 30),
+			Summary: truncateRunes(stripInline(raw.Summary), maxSummaryRunes),
+		})
+		if len(items) >= maxNewsItems {
+			break
 		}
 	}
-	walk(doc)
-	if len(items) > maxNewsItems {
-		items = items[:maxNewsItems]
-	}
-	if len(items) == 0 {
-		if strings.Contains(page, "没有找到") || strings.Contains(page, "暂无相关") || strings.Contains(page, "未找到相关") {
-			return []ActivityItem{}, nil
-		}
-		return nil, errors.New("今日头条页面未解析到结果")
+	if len(items) == 0 && (strings.Contains(page, "news-title_") == false && len(page) < 8000) {
+		return nil, errBaiduBlock
 	}
 	return items, nil
-}
-
-func rawScriptText(n *xhtml.Node) string {
-	var b strings.Builder
-	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		if c.Type == xhtml.TextNode {
-			b.WriteString(c.Data)
-		}
-	}
-	return b.String()
-}
-
-func parseToutiaoCard(raw string) (ActivityItem, bool) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return ActivityItem{}, false
-	}
-	dec := json.NewDecoder(strings.NewReader(raw))
-	dec.UseNumber()
-	var env toutiaoCardEnvelope
-	if err := dec.Decode(&env); err != nil || env.Data == nil {
-		return ActivityItem{}, false
-	}
-	return toutiaoItemFromData(env.Data)
-}
-
-// parseToutiaoAlaData 解析移动版搜索页内嵌的 window.T...call(...,{ data: {...} }) 结果数据。
-func parseToutiaoAlaData(raw string) (ActivityItem, bool) {
-	idx := strings.Index(raw, "data:")
-	if idx < 0 {
-		return ActivityItem{}, false
-	}
-	rest := strings.TrimSpace(raw[idx+len("data:"):])
-	if !strings.HasPrefix(rest, "{") {
-		return ActivityItem{}, false
-	}
-	dec := json.NewDecoder(strings.NewReader(rest))
-	dec.UseNumber()
-	var d map[string]any
-	if err := dec.Decode(&d); err != nil || d == nil {
-		return ActivityItem{}, false
-	}
-	return toutiaoItemFromData(d)
-}
-
-func toutiaoItemFromData(d map[string]any) (ActivityItem, bool) {
-	tpl := strings.TrimSpace(jsonAnyString(d["template_key"]))
-	switch tpl {
-	case "SearchBar", "SearchFilter", "BottomBar":
-		return ActivityItem{}, false
-	}
-	title := truncateRunes(stripInline(jsonAnyString(d["title"])), 160)
-	if title == "" {
-		return ActivityItem{}, false
-	}
-	published := toutiaoPublishTime(d)
-	if published == "" {
-		// 没有发布时间的多为百科 / 账号卡片，不属于近期资讯。
-		return ActivityItem{}, false
-	}
-	link := toutiaoCardLink(d)
-	if link == "" {
-		return ActivityItem{}, false
-	}
-	source := cleanText(jsonAnyString(d["media_name"]))
-	if source == "" {
-		source = cleanText(jsonAnyString(d["source"]))
-	}
-	if source == "" {
-		source = "今日头条"
-	}
-	summary := truncateRunes(stripInline(jsonAnyString(d["abstract"])), maxSummaryRunes)
-	return ActivityItem{
-		Title:   title,
-		URL:     link,
-		Source:  truncateRunes(source, 30),
-		Time:    truncateRunes(published, 30),
-		Summary: cleanText(summary),
-	}, true
-}
-
-func jsonAnyString(v any) string {
-	switch x := v.(type) {
-	case string:
-		return strings.TrimSpace(x)
-	case json.Number:
-		return x.String()
-	case float64:
-		return strconv.FormatFloat(x, 'f', -1, 64)
-	}
-	return ""
-}
-
-func toutiaoPublishTime(d map[string]any) string {
-	if dt := cleanText(jsonAnyString(d["datetime"])); dt != "" {
-		return dt
-	}
-	for _, key := range []string{"publish_time", "display_time", "create_time", "behot_time"} {
-		raw := jsonAnyString(d[key])
-		if raw == "" {
-			continue
-		}
-		sec, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || sec <= 0 {
-			continue
-		}
-		if sec > 1e12 {
-			sec /= 1000
-		}
-		return time.Unix(sec, 0).In(newsCST).Format("2006-01-02 15:04:05")
-	}
-	return ""
-}
-
-func toutiaoCardLink(d map[string]any) string {
-	for _, key := range []string{"article_url", "share_url", "seo_url", "open_url", "source_url", "url"} {
-		raw := jsonAnyString(d[key])
-		if raw == "" {
-			continue
-		}
-		if link := toutiaoCleanLink(raw); link != "" {
-			return link
-		}
-	}
-	gid := jsonAnyString(d["group_id"])
-	if gid == "" {
-		gid = jsonAnyString(d["item_id"])
-	}
-	if gid != "" {
-		return "https://www.toutiao.com/group/" + url.PathEscape(gid) + "/"
-	}
-	return ""
-}
-
-// toutiaoCleanLink 清理今日头条跳转链接：拒绝 sslocal，展开 zlink 中的真实 h5_url。
-func toutiaoCleanLink(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || strings.HasPrefix(strings.ToLower(raw), "sslocal://") || strings.HasPrefix(strings.ToLower(raw), "snssdk") {
-		return ""
-	}
-	if u, err := url.Parse(raw); err == nil {
-		if strings.Contains(strings.ToLower(u.Host), "zlink.toutiao.com") {
-			if h5 := strings.TrimSpace(u.Query().Get("h5_url")); h5 != "" {
-				raw = h5
-			} else {
-				return ""
-			}
-		}
-	}
-	if link, err := resolveExternalURL(raw, "https://www.toutiao.com/"); err == nil {
-		return link
-	}
-	return ""
 }
 
 // ---------- 演出资讯（东方演出网聚合：演出排期、审批公示、演出相关资讯） ----------
