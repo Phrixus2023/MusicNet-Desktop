@@ -20,11 +20,13 @@ var (
 	procCreateRoundRectRgn    = syscall.NewLazyDLL("gdi32.dll").NewProc("CreateRoundRectRgn")
 	procDeleteObject          = syscall.NewLazyDLL("gdi32.dll").NewProc("DeleteObject")
 	procWinGetWindowThreadPID = syscall.NewLazyDLL("user32.dll").NewProc("GetWindowThreadProcessId")
+	procDwmSetWindowAttribute = syscall.NewLazyDLL("dwmapi.dll").NewProc("DwmSetWindowAttribute")
 )
 
-// Smooth 玻璃风格下让整个原生窗口的外沿也裁成与内部三块玻璃面板一致的圆角。
-// Windows 11 的 DWM 圆角固定较小，无法直接指定 24px，因此用窗口区域实现，
-// 并定时跟随窗口缩放 / 最大化状态重新计算；切回经典风格时恢复矩形窗口。
+// 玻璃风格下保留原生窗口圆角：Windows 11 使用 DWM 原生抗锯齿圆角，
+// 同时透明窗口里的页面根节点按 24px 圆角绘制并用逐像素透明裁剪，
+// 避免 SetWindowRgn 硬裁剪在浅色背景下产生毛刺；系统不支持时回退到窗口区域。
+// 最大化 / 还原状态会定时同步，切回经典风格时恢复系统默认的矩形窗口。
 type windowCornerState struct {
 	mu             sync.Mutex
 	radius         int
@@ -137,6 +139,13 @@ func applyWindowCornerOnce(force bool) {
 		procSetWindowRgn.Call(hwnd, 0, 1)
 		return
 	}
+	// Windows 11 优先使用 DWM 原生抗锯齿圆角；窗口透明时外沿形状由页面 CSS 的 24px 圆角与逐像素透明共同绘制。
+	// 仅在系统不支持时回退到 SetWindowRgn 裁剪。
+	if setDwmRoundedCorner(hwnd) {
+		procSetWindowRgn.Call(hwnd, 0, 1)
+		log.Printf("[window] 使用 DWM 原生抗锯齿圆角")
+		return
+	}
 	d := uintptr(want * 2)
 	rgn, _, _ := procCreateRoundRectRgn.Call(0, 0, uintptr(w+1), uintptr(h+1), d, d)
 	if rgn == 0 {
@@ -188,4 +197,15 @@ func toggleMaximiseWindow() {
 		time.Sleep(360 * time.Millisecond)
 		applyWindowCornerOnce(true)
 	}()
+}
+
+// setDwmRoundedCorner 请求 Windows 11 DWM 使用带抗锯齿的圆角；返回 false 表示系统不支持。
+func setDwmRoundedCorner(hwnd uintptr) bool {
+	const (
+		dwmwaWindowCornerPreference = 33
+		dwmwcpRound                 = 2
+	)
+	pref := int32(dwmwcpRound)
+	r, _, _ := procDwmSetWindowAttribute.Call(hwnd, uintptr(dwmwaWindowCornerPreference), uintptr(unsafe.Pointer(&pref)), unsafe.Sizeof(pref))
+	return r == 0
 }

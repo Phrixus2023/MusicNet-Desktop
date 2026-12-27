@@ -1864,3 +1864,46 @@ body[data-skin="light"].win-animating .player {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
+
+/* 透明窗口 + 页面自绘圆角：让最外围 24px 圆角由 Chromium 抗锯齿渲染，避免 SetWindowRgn 的硬裁剪毛刺 */
+html { background: transparent; }
+body[data-skin="smooth"],
+body[data-skin="light"] { background: transparent; }
+body[data-skin="smooth"]::before,
+body[data-skin="light"]::before { display: none; }
+body[data-skin="smooth"] #app {
+  overflow: hidden;
+  border-radius: 24px;
+  background:
+    radial-gradient(36% 42% at 16% 22%, rgba(84, 205, 255, .40), transparent 72%),
+    radial-gradient(38% 44% at 84% 16%, rgba(255, 142, 190, .28), transparent 72%),
+    radial-gradient(44% 46% at 74% 84%, rgba(103, 236, 213, .28), transparent 72%),
+    radial-gradient(36% 40% at 22% 84%, rgba(150, 126, 255, .34), transparent 72%),
+    #070a15;
+  background-size: 130% 130%;
+  animation: appBgDrift 26s ease-in-out infinite alternate;
+}
+body[data-skin="light"] #app {
+  overflow: hidden;
+  border-radius: 24px;
+  background:
+    radial-gradient(36% 40% at 12% 16%, rgba(255, 255, 255, .96), transparent 72%),
+    radial-gradient(34% 38% at 82% 10%, rgba(170, 205, 244, .56), transparent 72%),
+    radial-gradient(42% 42% at 88% 82%, rgba(188, 223, 222, .50), transparent 72%),
+    radial-gradient(38% 40% at 16% 86%, rgba(199, 211, 248, .48), transparent 72%),
+    linear-gradient(155deg, #e8f1fa, #f1f6fb 44%, #dde7f2);
+  background-size: 130% 130%;
+  animation: appBgDrift 34s ease-in-out infinite alternate;
+}
+@keyframes appBgDrift {
+  0% { background-position: 0% 0%; }
+  100% { background-position: 100% 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  body[data-skin="smooth"] #app,
+  body[data-skin="light"] #app { animation: none; }
+}
+
+/* 最大化 / 全屏时外沿恢复直角，避免屏幕四角露出透明圆角 */
+body.win-maximized[data-skin="smooth"] #app,
+body.win-maximized[data-skin="light"] #app { border-radius: 0; }

@@ -53,7 +53,7 @@ func (b *DesktopBridge) LocalStreamBase() string {
 	return b.localBase
 }
 
-// SetWindowCornerRadius 让原生窗口外沿跟随界面风格裁成圆角（Smooth 玻璃为 24，经典深色为 0）。
+// SetWindowCornerRadius 让原生窗口外沿跟随界面风格使用圆角（玻璃风格为 24，经典深色为 0）。
 func (b *DesktopBridge) SetWindowCornerRadius(radius int) {
 	setWindowCornerRadius(radius)
 }
@@ -94,13 +94,16 @@ func runDesktop(app *core.App) error {
 		Height:           800,
 		MinWidth:         1000,
 		MinHeight:        640,
-		BackgroundColour: &options.RGBA{R: 15, G: 16, B: 22, A: 255},
+		BackgroundColour: &options.RGBA{R: 0, G: 0, B: 0, A: 0},
 		AssetServer: &assetserver.Options{
 			Assets:  assets,
 			Handler: app.Server.Handler(),
 		},
 		Bind: []interface{}{bridge},
 		Windows: &wailsWindows.Options{
+			WindowIsTranslucent:  true,
+			BackdropType:         wailsWindows.None,
+			WebviewIsTransparent: true,
 			Messages: &wailsWindows.Messages{
 				InstallationRequired: "MusicNet 需要 Microsoft Edge WebView2 Runtime 才能显示界面。\n\n是否现在自动下载并安装？（需要联网）",
 				UpdateRequired:       "MusicNet 需要更新 Microsoft Edge WebView2 Runtime 才能正常显示界面。\n\n是否现在自动更新？（需要联网）",

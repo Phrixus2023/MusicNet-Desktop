@@ -5627,6 +5627,7 @@
     const syncMaxIcon = async () => {
       try {
         const maxed = await rt.WindowIsMaximised();
+        document.body.classList.toggle('win-maximized', !!maxed);
         if (btnMax) {
           btnMax.innerHTML = maxed ? ICON.winRestore : ICON.winMax;
           btnMax.title = maxed ? T('还原') : T('最大化');
