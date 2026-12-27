@@ -695,6 +695,13 @@ func TestFilterRecentNewsKeepsUpcomingEvents(t *testing.T) {
 	if len(filtered) != 1 || filtered[0].Title != "周杰伦世界巡回演唱会" {
 		t.Fatalf("event name filter = %+v", filtered)
 	}
+	mixed := filterActivityItemsForArtist("小V", []ActivityItem{
+		{Title: "《遇见女儿会》家庭2大1小VIP席演出票", Kind: activityKindEvent},
+		{Title: "小V 2027 巡回演唱会", Kind: activityKindEvent},
+	})
+	if len(mixed) != 1 || mixed[0].Title != "小V 2027 巡回演唱会" {
+		t.Fatalf("mixed latin name boundary filter = %+v", mixed)
+	}
 }
 
 func TestLiveEventNews(t *testing.T) {

@@ -70,7 +70,7 @@ type storedActivityFile struct {
 }
 
 // activityCacheVersion 是本地动态缓存的规则版本。旧版本缓存加载时会重新做资讯相关性过滤。
-const activityCacheVersion = 9
+const activityCacheVersion = 10
 
 // 动态资讯只保留当天和最近一周（含当天共 7 个自然日）的内容。
 const activityNewsMaxAgeDays = 7
@@ -838,6 +838,41 @@ func containsLatinPhrase(text, phrase string) bool {
 	}
 }
 
+// specialTextMentionsArtist 用于演出 / 演出资讯：名称含拉丁字母时同样要求词边界，避免「小V」命中「小VIP」。
+func specialTextMentionsArtist(text, name, key string) bool {
+	needle := strings.ToLower(foldName(name))
+	if needle == "" {
+		return false
+	}
+	if strings.IndexFunc(needle, isLatinWordRune) < 0 {
+		return key != "" && strings.Contains(normName(foldName(text)), key)
+	}
+	hay := strings.ToLower(foldName(text))
+	for from := 0; from < len(hay); {
+		pos := strings.Index(hay[from:], needle)
+		if pos < 0 {
+			return false
+		}
+		pos += from
+		leftOK := true
+		if pos > 0 {
+			r, _ := utf8.DecodeLastRuneInString(hay[:pos])
+			leftOK = !isLatinWordRune(r)
+		}
+		end := pos + len(needle)
+		rightOK := true
+		if end < len(hay) {
+			r, _ := utf8.DecodeRuneInString(hay[end:])
+			rightOK = !isLatinWordRune(r)
+		}
+		if leftOK && rightOK {
+			return true
+		}
+		from = pos + 1
+	}
+	return false
+}
+
 func newsTextMentionsArtist(text, name, key string) bool {
 	if isLatinScriptName(name) {
 		return containsLatinPhrase(text, name)
@@ -902,7 +937,7 @@ func filterActivityItemsForArtist(name string, items []ActivityItem) []ActivityI
 	filteredSpecial := make([]ActivityItem, 0, len(special))
 	key := ActivityNameKey(name)
 	for _, it := range special {
-		if newsTextMentionsArtist(it.Title+" "+it.Summary, name, key) {
+		if specialTextMentionsArtist(it.Title+" "+it.Summary, name, key) {
 			filteredSpecial = append(filteredSpecial, it)
 		}
 	}
