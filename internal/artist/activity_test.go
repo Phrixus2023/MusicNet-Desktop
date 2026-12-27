@@ -757,3 +757,43 @@ func TestFetchNewsKeepsEventItemsWhenGeneralSourcesFail(t *testing.T) {
 		t.Fatalf("event items should survive general source failure: %+v", items)
 	}
 }
+
+func TestActivityLocalCacheShortTermPrune(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now().Unix()
+	oldAt := now - int64((activityLocalRetention+time.Hour)/time.Second)
+	doc := map[string]any{
+		"version": activityCacheVersion,
+		"activities": map[string]any{
+			"周杰伦": map[string]any{"name": "周杰伦", "updated_at": now, "news": []any{}, "releases": []any{}},
+			"旧歌手": map[string]any{"name": "旧歌手", "updated_at": oldAt, "news": []any{}, "releases": []any{}},
+			"无时间": map[string]any{"name": "无时间", "news": []any{}, "releases": []any{}},
+		},
+	}
+	b, _ := json.Marshal(doc)
+	if err := os.WriteFile(filepath.Join(dir, "artist_activity.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.activities["周杰伦"] == nil {
+		t.Fatal("fresh activity cache should be kept")
+	}
+	if s.activities["旧歌手"] != nil || s.activities["无时间"] != nil {
+		t.Fatalf("expired/untimed activity entries should be pruned: %+v", s.activities)
+	}
+	// 写盘后的缓存文件也不应再保留过期条目。
+	raw, err := os.ReadFile(filepath.Join(dir, "artist_activity.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved storedActivityFile
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Activities) != 1 {
+		t.Fatalf("saved activities = %d, want 1", len(saved.Activities))
+	}
+}

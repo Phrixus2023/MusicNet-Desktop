@@ -70,7 +70,11 @@ type storedActivityFile struct {
 }
 
 // activityCacheVersion 是本地动态缓存的规则版本。旧版本缓存加载时会重新做资讯相关性过滤。
-const activityCacheVersion = 10
+const activityCacheVersion = 11
+
+// 动态资讯只做短期本地缓存，不作为长期资料库保存。
+// 超过保留期的歌手动态会在启动与写入缓存时自动清理，长时间未访问的旧条目不再占用磁盘。
+const activityLocalRetention = 24 * time.Hour
 
 // 动态资讯只保留当天和最近一周（含当天共 7 个自然日）的内容。
 const activityNewsMaxAgeDays = 7
@@ -601,7 +605,21 @@ func (s *Service) StaleActivityNames(rawNames []string) []string {
 	return out
 }
 
+// pruneActivitiesLocked 清理过期的动态缓存，只保留短期内容；调用方需持有 s.mu。
+func (s *Service) pruneActivitiesLocked(now time.Time) bool {
+	cutoff := now.Add(-activityLocalRetention)
+	removed := false
+	for key, act := range s.activities {
+		if act == nil || act.UpdatedAt <= 0 || time.Unix(act.UpdatedAt, 0).Before(cutoff) {
+			delete(s.activities, key)
+			removed = true
+		}
+	}
+	return removed
+}
+
 func (s *Service) saveActivityLocked() {
+	s.pruneActivitiesLocked(s.now())
 	b, err := json.MarshalIndent(storedActivityFile{Version: activityCacheVersion, Activities: s.activities}, "", "  ")
 	if err != nil {
 		return

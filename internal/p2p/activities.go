@@ -428,12 +428,20 @@ func sanitizeSharedActivity(a artist.Activity, forPublish bool) (artist.Activity
 		if u == "" || title == "" {
 			continue
 		}
+		kind := ""
+		switch it.Kind {
+		case "event", "notice", "event_news":
+			kind = it.Kind
+		}
 		out.News = append(out.News, artist.ActivityItem{
 			Title:   title,
 			URL:     u,
 			Source:  truncateActivityRunes(it.Source, 40),
 			Time:    truncateActivityRunes(it.Time, 40),
 			Summary: truncateActivityRunes(it.Summary, 320),
+			Kind:    kind,
+			Date:    truncateActivityRunes(it.Date, 32),
+			EndDate: truncateActivityRunes(it.EndDate, 32),
 		})
 	}
 	maxRel := maxReleaseLimit(forPublish)

@@ -53,11 +53,14 @@ import (
 )
 
 const (
-	manifestTTL     = 2 * time.Hour
-	refreshEvery    = 25 * time.Minute
-	catalogFreshFor = 20 * time.Second
-	maxCatalogBytes = 8 << 20
-	maxTrackBytes   = cache.MaxTrackBytes
+	manifestTTL          = 2 * time.Hour
+	refreshEvery         = 25 * time.Minute
+	catalogFreshFor      = 60 * time.Second
+	catalogLookupBudget  = 1200 * time.Millisecond
+	catalogFailBackoff   = 15 * time.Second
+	catalogLookupWorkers = 8
+	maxCatalogBytes      = 8 << 20
+	maxTrackBytes        = cache.MaxTrackBytes
 	// maxPartBytes 与缓存分段大小一致：16MB 一段 → 512 个 32KB 块，
 	// chunk 清单约 34KB，仍在单帧 RPC 预算（≈44KB）内。
 	maxPartBytes = cache.PartSize
@@ -265,25 +268,26 @@ type TrackSink interface {
 }
 
 type peerState struct {
-	id         string
-	name       string
-	addrs      []string
-	cardText   string
-	card       *meeting.Card
-	source     string
-	manual     bool
-	lastSeen   int64
-	catalog    *cache.Catalog
-	catalogAt  time.Time
-	catalogErr string
-	playlists  *PlaylistSnapshot
-	plAt       time.Time
-	plErr      string
-	activities *ActivitySnapshot
-	actAt      time.Time
-	actErr     string
-	dialing    bool
-	failCount  int
+	id            string
+	name          string
+	addrs         []string
+	cardText      string
+	card          *meeting.Card
+	source        string
+	manual        bool
+	lastSeen      int64
+	catalog       *cache.Catalog
+	catalogAt     time.Time
+	catalogErr    string
+	catalogFailAt time.Time
+	playlists     *PlaylistSnapshot
+	plAt          time.Time
+	plErr         string
+	activities    *ActivitySnapshot
+	actAt         time.Time
+	actErr        string
+	dialing       bool
+	failCount     int
 }
 
 // ConnLogEntry 是一条节点连接记录，用于在客户端「节点」页直接展示直连/中继情况。
@@ -325,6 +329,8 @@ type Service struct {
 	store          *dht.Store
 	mu             sync.Mutex
 	peers          map[string]*peerState
+	catCallMu      sync.Mutex
+	catCalls       map[string]*catalogFetchCall
 	lastPublishAt  int64
 	lastPublishErr string
 	publishedFiles int
@@ -340,8 +346,8 @@ type Service struct {
 	pubListCh    chan struct{}
 	actPubCh     chan struct{}
 	closed       chan struct{}
-	closeOnce   sync.Once
-	stopMDNS    func()
+	closeOnce    sync.Once
+	stopMDNS     func()
 
 	// 贡献记录：本机发布出去的内容键 → 曲目信息；对端 FindValue 取走时记一笔并计积分。
 	serveKeysMu sync.RWMutex
@@ -478,6 +484,7 @@ func New(cfg Config, id *identity.Identity) (*Service, error) {
 		params:           params,
 		cardText:         cardText,
 		peers:            map[string]*peerState{},
+		catCalls:         map[string]*catalogFetchCall{},
 		seeding:          true,
 		nowShare:         true,
 		pubCh:            make(chan struct{}, 1),
@@ -1140,8 +1147,17 @@ func (s *Service) setCatalogErr(id, msg string) {
 	s.mu.Lock()
 	if p := s.peers[id]; p != nil {
 		p.catalogErr = msg
+		if p.catalog == nil {
+			p.catalogFailAt = time.Now()
+		}
 	}
 	s.mu.Unlock()
+}
+
+type catalogFetchCall struct {
+	done chan struct{}
+	cat  *cache.Catalog
+	err  error
 }
 
 // peerCard 返回已知节点的见面卡（取 Ed25519 公钥用于验签）。
@@ -1159,16 +1175,79 @@ func (s *Service) peerCard(id string) *meeting.Card {
 // 流程：直问对端取目录指针 → 取 catalog 的 chunk 清单并验证签名者为该节点 →
 // 逐块取回拼装（逐块 SHA-256 + 整文件 SHA-256/大小校验）。
 func (s *Service) fetchCatalog(id string, force bool) (*cache.Catalog, error) {
+	if force {
+		return s.fetchCatalogDirect(id)
+	}
+	now := time.Now()
 	s.mu.Lock()
 	p := s.peers[id]
 	if p == nil {
 		s.mu.Unlock()
 		return nil, errors.New("未知节点")
 	}
-	if !force && p.catalog != nil && time.Since(p.catalogAt) < catalogFreshFor {
+	if p.catalog != nil {
 		cat := p.catalog
+		stale := now.Sub(p.catalogAt) >= catalogFreshFor
 		s.mu.Unlock()
+		if stale {
+			// 有旧目录先用旧目录，后台刷新即可，不让取歌等待目录更新。
+			s.refreshCatalogAsync(id)
+		}
 		return cat, nil
+	}
+	if !p.catalogFailAt.IsZero() && now.Sub(p.catalogFailAt) < catalogFailBackoff {
+		s.mu.Unlock()
+		return nil, errors.New("节点曲库暂不可用，稍后重试")
+	}
+	s.mu.Unlock()
+	return s.fetchCatalogShared(id)
+}
+
+// refreshCatalogAsync 后台刷新节点目录（同一节点的并发拉取由 fetchCatalogShared 合并）。
+func (s *Service) refreshCatalogAsync(id string) {
+	go func() { _, _ = s.fetchCatalogShared(id) }()
+}
+
+func (s *Service) fetchCatalogShared(id string) (*cache.Catalog, error) {
+	s.catCallMu.Lock()
+	if s.catCalls == nil {
+		s.catCalls = map[string]*catalogFetchCall{}
+	}
+	if call := s.catCalls[id]; call != nil {
+		s.catCallMu.Unlock()
+		<-call.done
+		return call.cat, call.err
+	}
+	call := &catalogFetchCall{done: make(chan struct{})}
+	s.catCalls[id] = call
+	s.catCallMu.Unlock()
+
+	cat, err := s.fetchCatalogDirect(id)
+	call.cat, call.err = cat, err
+	s.catCallMu.Lock()
+	delete(s.catCalls, id)
+	s.catCallMu.Unlock()
+	close(call.done)
+	if err != nil {
+		s.mu.Lock()
+		if p := s.peers[id]; p != nil && p.catalog == nil {
+			p.catalogFailAt = time.Now()
+		}
+		s.mu.Unlock()
+	}
+	return cat, err
+}
+
+// fetchCatalogDirect 取回并校验某节点的曲目索引（catalog.json）。
+//
+// 流程：直问对端取目录指针 → 取 catalog 的 chunk 清单并验证签名者为该节点 →
+// 逐块取回拼装（逐块 SHA-256 + 整文件 SHA-256/大小校验）。
+func (s *Service) fetchCatalogDirect(id string) (*cache.Catalog, error) {
+	s.mu.Lock()
+	p := s.peers[id]
+	if p == nil {
+		s.mu.Unlock()
+		return nil, errors.New("未知节点")
 	}
 	card := p.card
 	s.mu.Unlock()
@@ -1236,6 +1315,7 @@ func (s *Service) fetchCatalog(id string, force bool) (*cache.Catalog, error) {
 		pp.catalog = &cat
 		pp.catalogAt = now
 		pp.catalogErr = ""
+		pp.catalogFailAt = time.Time{}
 		pp.lastSeen = now.UnixMilli()
 	}
 	s.mu.Unlock()
@@ -1683,49 +1763,170 @@ func (s *Service) fetchPlaylistDetail(owner string, pl SharedPlaylist) ([]Shared
 
 // ---------- 按曲目发现与取回 ----------
 
-// FindProviders 询问所有在线节点，找出拥有这首歌的节点。
-func (s *Service) FindProviders(key string) []Provider {
+type catalogLookupResult struct {
+	id  string
+	cat *cache.Catalog
+}
+
+// lookupPeerIDs 返回当前值得询问曲库的节点（活跃或最近还可达）。
+func (s *Service) lookupPeerIDs() []string {
 	s.mu.Lock()
 	ids := make([]string, 0, len(s.peers))
 	for id := range s.peers {
 		ids = append(ids, id)
 	}
 	s.mu.Unlock()
-	nets := localSubnetSet()
+	out := ids[:0]
+	for _, id := range ids {
+		st := s.node.SessionState(id)
+		if st == "alive" || st == "stale" {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// loadCatalogs 先立即读取各节点已有目录缓存（过期则后台刷新），
+// 对完全没有目录缓存的节点并行拉取；返回的通道可能在预算时间后仍陆续完成并写回缓存。
+func (s *Service) loadCatalogs(ids []string) (map[string]*cache.Catalog, chan catalogLookupResult) {
+	cats := make(map[string]*cache.Catalog, len(ids))
+	var missing []string
+	now := time.Now()
+	for _, id := range ids {
+		s.mu.Lock()
+		p := s.peers[id]
+		if p == nil {
+			s.mu.Unlock()
+			continue
+		}
+		cat := p.catalog
+		stale := cat != nil && now.Sub(p.catalogAt) >= catalogFreshFor
+		failAt := p.catalogFailAt
+		s.mu.Unlock()
+		if cat != nil {
+			cats[id] = cat
+			if stale {
+				s.refreshCatalogAsync(id)
+			}
+			continue
+		}
+		if !failAt.IsZero() && now.Sub(failAt) < catalogFailBackoff {
+			continue
+		}
+		missing = append(missing, id)
+	}
+	if len(missing) == 0 {
+		return cats, nil
+	}
+	ch := make(chan catalogLookupResult, len(missing))
+	sem := make(chan struct{}, catalogLookupWorkers)
+	var wg sync.WaitGroup
+	for _, id := range missing {
+		id := id
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			cat, err := s.fetchCatalogShared(id)
+			if err == nil && cat != nil {
+				ch <- catalogLookupResult{id: id, cat: cat}
+			}
+		}()
+	}
+	go func() {
+		wg.Wait()
+		close(ch)
+	}()
+	return cats, ch
+}
+
+// waitCatalogResults 最多等待 budget 收集冷目录结果；超时后不阻塞取歌，后台协程会继续写入目录缓存供下次使用。
+func waitCatalogResults(cats map[string]*cache.Catalog, ch <-chan catalogLookupResult, budget time.Duration) map[string]*cache.Catalog {
+	if ch == nil {
+		return cats
+	}
+	timer := time.NewTimer(budget)
+	defer timer.Stop()
+	for {
+		select {
+		case r, ok := <-ch:
+			if !ok {
+				return cats
+			}
+			cats[r.id] = r.cat
+		case <-timer.C:
+			return cats
+		}
+	}
+}
+
+// cachedCatalogForLookup 只读内存里的目录缓存（允许过期并后台刷新），不阻塞等待网络。
+func (s *Service) cachedCatalogForLookup(id string) *cache.Catalog {
+	s.mu.Lock()
+	p := s.peers[id]
+	if p == nil {
+		s.mu.Unlock()
+		return nil
+	}
+	cat := p.catalog
+	stale := cat != nil && time.Since(p.catalogAt) >= catalogFreshFor
+	s.mu.Unlock()
+	if cat != nil && stale {
+		s.refreshCatalogAsync(id)
+	}
+	return cat
+}
+
+// FindProviders 询问所有在线节点，找出拥有这首歌的节点。
+// 已有目录缓存立即匹配；完全没有缓存的节点并行拉取并最多等待 catalogLookupBudget，
+// 无命中时快速回落在在线音源，避免逐个节点串行超时导致检索很久。
+func (s *Service) FindProviders(key string) []Provider {
+	ids := s.lookupPeerIDs()
+	cats, pending := s.loadCatalogs(ids)
 	type hit struct {
 		p        Provider
 		online   bool
 		lan      bool
 		lastSeen int64
 	}
-	var hits []hit
-	for _, id := range ids {
-		st := s.node.SessionState(id)
-		if st != "alive" && st != "stale" {
-			continue
+	collect := func() []hit {
+		nets := localSubnetSet()
+		var hits []hit
+		for _, id := range ids {
+			cat := cats[id]
+			if cat == nil {
+				continue
+			}
+			m, ok := cat.Tracks[key]
+			if !ok || !validMeta(m) {
+				continue
+			}
+			st := s.node.SessionState(id)
+			if st != "alive" && st != "stale" {
+				continue
+			}
+			name := ""
+			lastSeen := int64(0)
+			s.mu.Lock()
+			if p := s.peers[id]; p != nil {
+				name = p.name
+				lastSeen = p.lastSeen
+			}
+			s.mu.Unlock()
+			hits = append(hits, hit{
+				p:        Provider{PeerID: id, PeerName: name, Meta: cloneMeta(m)},
+				online:   st == "alive",
+				lan:      s.peerLANReachable(id, nets),
+				lastSeen: lastSeen,
+			})
 		}
-		cat, err := s.fetchCatalog(id, false)
-		if err != nil || cat == nil {
-			continue
-		}
-		m, ok := cat.Tracks[key]
-		if !ok || !validMeta(m) {
-			continue
-		}
-		name := ""
-		lastSeen := int64(0)
-		s.mu.Lock()
-		if p := s.peers[id]; p != nil {
-			name = p.name
-			lastSeen = p.lastSeen
-		}
-		s.mu.Unlock()
-		hits = append(hits, hit{
-			p:        Provider{PeerID: id, PeerName: name, Meta: cloneMeta(m)},
-			online:   st == "alive",
-			lan:      s.peerLANReachable(id, nets),
-			lastSeen: lastSeen,
-		})
+		return hits
+	}
+	hits := collect()
+	if len(hits) == 0 && pending != nil {
+		cats = waitCatalogResults(cats, pending, catalogLookupBudget)
+		hits = collect()
 	}
 	// 同一资源优先局域网直连节点，其次活跃会话，再按最近活跃时间与节点 ID 排序。
 	sort.SliceStable(hits, func(i, j int) bool {
@@ -1748,17 +1949,12 @@ func (s *Service) FindProviders(key string) []Provider {
 }
 
 // FindCrossSourceProviders 在所有在线节点的目录里查找与查询指向同一录音的条目（跨音源同曲）。
-// 每个节点只取最匹配的一条：专辑一致优先，其次时长差最小；在线的节点排前面。
+// 使用 FindProviders 已经预热好的内存目录缓存，不再二次等待网络；每个节点只取最匹配的一条。
 func (s *Service) FindCrossSourceProviders(q TrackQuery) []Provider {
 	if strings.TrimSpace(q.Key) == "" || strings.TrimSpace(q.Title) == "" || q.Duration <= 0 {
 		return nil
 	}
-	s.mu.Lock()
-	ids := make([]string, 0, len(s.peers))
-	for id := range s.peers {
-		ids = append(ids, id)
-	}
-	s.mu.Unlock()
+	ids := s.lookupPeerIDs()
 	type cand struct {
 		p        Provider
 		tier     int
@@ -1770,12 +1966,12 @@ func (s *Service) FindCrossSourceProviders(q TrackQuery) []Provider {
 	nets := localSubnetSet()
 	var cands []cand
 	for _, id := range ids {
-		st := s.node.SessionState(id)
-		if st != "alive" && st != "stale" {
+		cat := s.cachedCatalogForLookup(id)
+		if cat == nil {
 			continue
 		}
-		cat, err := s.fetchCatalog(id, false)
-		if err != nil || cat == nil {
+		st := s.node.SessionState(id)
+		if st != "alive" && st != "stale" {
 			continue
 		}
 		var best *cache.Meta
