@@ -91,7 +91,7 @@
     menu: null, // 曲目右键菜单 { key, ctx }
     favorites: { tracks: [], playlists: [], loading: false }, // 收藏并入「列表」页
     history: [],
-    feed: { data: null, loading: false, refreshing: false, streaming: false, abort: null, error: '', tab: 'all', newsLimit: 40, releaseLimit: 24, loadedAt: 0, seq: 0, warmTimer: null, warmPolls: 0 },
+    feed: { data: null, loading: false, refreshing: false, streaming: false, abort: null, error: '', tab: 'all', newsLimit: 40, releaseLimit: 24, loadedAt: 0, seq: 0, warmTimer: null, warmPolls: 0, patchTimer: null },
     p2p: { status: null, peers: [], cardInput: '', error: '', contrib: null, connLog: [] },
     heat: { data: null, map: {}, loading: false },
     now: { data: null, loading: false, error: '', seq: 0, at: 0, peerSig: '' },
@@ -1242,6 +1242,38 @@
     }
   }
 
+  function feedNewsKey(n) {
+    return 'n|' + (n.url || '') + '|' + (n.title || '') + '|' + (n.artist || '');
+  }
+
+  function feedReleaseKey(r) {
+    return 'r|' + (r.url || '') + '|' + (r.title || '') + '|' + (r.date || '') + '|' + (r.artist || '');
+  }
+
+  function feedNewsItemHtml(n) {
+    const meta = [n.source, n.time].filter(Boolean).map((x) => esc(x)).join(' · ');
+    return `<div class="feed-item feed-news-item" data-feed-key="${esc(feedNewsKey(n))}">
+      <div class="feed-item-head">${feedArtistBtn(n.artist, n.avatar)}${meta ? `<span class="feed-item-meta">${meta}</span>` : ''}</div>
+      <button type="button" class="feed-item-main" data-act="feed-open-url" data-url="${esc(n.url)}" title="${esc(n.url)}">
+        <span class="feed-item-title">${esc(n.title)}</span>
+        ${n.summary ? `<span class="feed-item-summary">${esc(n.summary)}</span>` : ''}
+      </button>
+    </div>`;
+  }
+
+  function feedReleaseItemHtml(r) {
+    const cover = r.cover
+      ? `<span class="feed-release-cover"><img src="${esc(r.cover)}" alt="" referrerpolicy="no-referrer" loading="lazy" onerror="this.remove()"></span>`
+      : `<span class="feed-release-cover ph">♪</span>`;
+    const sub = [r.date, r.tracks ? T('{n} 首', { n: r.tracks }) : ''].filter(Boolean).join(' · ');
+    return `<div class="feed-item feed-release-item" data-feed-key="${esc(feedReleaseKey(r))}">
+      <div class="feed-item-head">${feedArtistBtn(r.artist, r.avatar)}</div>
+      <button type="button" class="feed-item-main feed-release-main" data-act="feed-open-url" data-url="${esc(r.url)}" title="${esc(r.url)}">
+        ${cover}<span class="feed-release-meta"><span class="feed-item-title">${esc(r.title)}</span>${sub ? `<span class="feed-item-sub">${esc(sub)}</span>` : ''}</span>
+      </button>
+    </div>`;
+  }
+
   function tplFeedBody() {
     const F = S.feed;
     const d = F.data;
@@ -1257,49 +1289,175 @@
       return `<div class="view-body"><div class="empty">${esc(d.warming ? T('正在后台预热动态，稍后会自动更新…') : T('收藏歌曲或歌单后，这里会汇总其中所有歌手的近期动态'))}</div></div>`;
     }
     const updated = d.updated_at ? T(' · 更新于 {time}', { time: fmtWhen(d.updated_at * 1000) }) : '';
-    const updating = F.streaming ? `<span class="feed-updating">${T('正在逐条更新…')}</span>` : '';
-    const shared = d.peers_shared ? `<span class="feed-shared" title="${esc(T('本次汇总合并了其他在线节点缓存的歌手动态'))}">${esc(T('含 {n} 个在线节点共享', { n: d.peers_shared }))}</span>` : '';
+    const shared = d.peers_shared ? esc(T('含 {n} 个在线节点共享', { n: d.peers_shared })) : '';
     const tab = F.tab || 'all';
     const tabBtn = (id, label) => `<button class="chip ${tab === id ? 'on' : ''}" data-act="feed-tab" data-tab="${id}">${T(label)}</button>`;
     const stats = `<div class="feed-bar">
-      <div class="feed-stats">${esc(T('{n} 位歌手 · {m} 条资讯 · {k} 张作品', { n: artists.length, m: news.length, k: releases.length }))}${updating}${shared}${updated ? `<span class="feed-updated">${esc(updated)}</span>` : ''}</div>
+      <div class="feed-stats"><span data-feed-stats>${esc(T('{n} 位歌手 · {m} 条资讯 · {k} 张作品', { n: artists.length, m: news.length, k: releases.length }))}</span><span class="feed-updating" data-feed-updating${F.streaming ? '' : ' hidden'}>${F.streaming ? T('正在逐条更新…') : ''}</span><span class="feed-shared" data-feed-shared title="${esc(T('本次汇总合并了其他在线节点缓存的歌手动态'))}"${shared ? '' : ' hidden'}>${shared}</span><span class="feed-updated" data-feed-updated${updated ? '' : ' hidden'}>${updated ? esc(updated) : ''}</span></div>
       <div class="feed-actions"><div class="chips feed-tabs">${tabBtn('all', '全部')}${tabBtn('news', '资讯')}${tabBtn('releases', '作品')}</div>${refreshBtn}</div>
     </div>`;
     const warn = `${d.warming ? `<div class="feed-warm">${T('正在后台预热动态，稍后会自动更新…')}</div>` : ''}${d.partial ? `<div class="artist-act-warn feed-warn">${T('部分歌手动态暂时获取失败，内容可能不完整，可稍后刷新重试。')}</div>` : ''}`;
     let sections = '';
     if (tab !== 'releases') {
       const shown = news.slice(0, F.newsLimit);
-      const rows = shown.map((n) => {
-        const meta = [n.source, n.time].filter(Boolean).map((x) => esc(x)).join(' · ');
-        return `<div class="feed-item feed-news-item">
-          <div class="feed-item-head">${feedArtistBtn(n.artist, n.avatar)}${meta ? `<span class="feed-item-meta">${meta}</span>` : ''}</div>
-          <button type="button" class="feed-item-main" data-act="feed-open-url" data-url="${esc(n.url)}" title="${esc(n.url)}">
-            <span class="feed-item-title">${esc(n.title)}</span>
-            ${n.summary ? `<span class="feed-item-summary">${esc(n.summary)}</span>` : ''}
-          </button>
-        </div>`;
-      }).join('');
-      const more = news.length > F.newsLimit ? `<button class="btn sm ghost feed-more" data-act="feed-more-news">${esc(T('显示更多（还有 {n} 条）', { n: news.length - F.newsLimit }))}</button>` : '';
-      sections += `<section class="list-sec feed-sec"><div class="sec-head"><h3>${T('近期资讯')} <span class="muted">${news.length}</span></h3></div>${rows ? `<div class="feed-list">${rows}</div>` : `<div class="sec-empty">${T('暂未找到近期相关资讯')}</div>`}${more}</section>`;
+      const rows = shown.map(feedNewsItemHtml).join('');
+      const more = news.length > F.newsLimit ? `<button class="btn sm ghost feed-more" data-act="feed-more-news" data-feed-more="news">${esc(T('显示更多（还有 {n} 条）', { n: news.length - F.newsLimit }))}</button>` : '';
+      sections += `<section class="list-sec feed-sec" data-feed-sec="news"><div class="sec-head"><h3>${T('近期资讯')} <span class="muted" data-feed-count="news">${news.length}</span></h3></div>${rows ? `<div class="feed-list" data-feed-list="news">${rows}</div>` : `<div class="sec-empty" data-feed-empty="news">${T('暂未找到近期相关资讯')}</div>`}${more}</section>`;
     }
     if (tab !== 'news') {
       const shown = releases.slice(0, F.releaseLimit);
-      const rows = shown.map((r) => {
-        const cover = r.cover
-          ? `<span class="feed-release-cover"><img src="${esc(r.cover)}" alt="" referrerpolicy="no-referrer" loading="lazy" onerror="this.remove()"></span>`
-          : `<span class="feed-release-cover ph">♪</span>`;
-        const sub = [r.date, r.tracks ? T('{n} 首', { n: r.tracks }) : ''].filter(Boolean).join(' · ');
-        return `<div class="feed-item feed-release-item">
-          <div class="feed-item-head">${feedArtistBtn(r.artist, r.avatar)}</div>
-          <button type="button" class="feed-item-main feed-release-main" data-act="feed-open-url" data-url="${esc(r.url)}" title="${esc(r.url)}">
-            ${cover}<span class="feed-release-meta"><span class="feed-item-title">${esc(r.title)}</span>${sub ? `<span class="feed-item-sub">${esc(sub)}</span>` : ''}</span>
-          </button>
-        </div>`;
-      }).join('');
-      const more = releases.length > F.releaseLimit ? `<button class="btn sm ghost feed-more" data-act="feed-more-releases">${esc(T('显示更多（还有 {n} 条）', { n: releases.length - F.releaseLimit }))}</button>` : '';
-      sections += `<section class="list-sec feed-sec"><div class="sec-head"><h3>${T('近期作品')} <span class="muted">${releases.length}</span></h3><span class="artist-act-hint">${T('来自网易云音乐')}</span></div>${rows ? `<div class="feed-list">${rows}</div>` : `<div class="sec-empty">${T('暂未找到近期作品')}</div>`}${more}</section>`;
+      const rows = shown.map(feedReleaseItemHtml).join('');
+      const more = releases.length > F.releaseLimit ? `<button class="btn sm ghost feed-more" data-act="feed-more-releases" data-feed-more="releases">${esc(T('显示更多（还有 {n} 条）', { n: releases.length - F.releaseLimit }))}</button>` : '';
+      sections += `<section class="list-sec feed-sec" data-feed-sec="releases"><div class="sec-head"><h3>${T('近期作品')} <span class="muted" data-feed-count="releases">${releases.length}</span></h3><span class="artist-act-hint">${T('来自网易云音乐')}</span></div>${rows ? `<div class="feed-list" data-feed-list="releases">${rows}</div>` : `<div class="sec-empty" data-feed-empty="releases">${T('暂未找到近期作品')}</div>`}${more}</section>`;
     }
-    return `<div class="view-body">${stats}${warn}${sections}</div>`;
+    return `<div class="view-body" id="feed-content">${stats}<div data-feed-warn${warn ? '' : ' hidden'}>${warn}</div>${sections}</div>`;
+  }
+
+  function createFeedNode(html) {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = html.trim();
+    const node = tpl.content.firstElementChild;
+    if (node) node.__feedHtml = html;
+    return node;
+  }
+
+  function patchFeedSection(root, F, kind, items, remaining, renderItem) {
+    const sec = root.querySelector(`[data-feed-sec="${kind}"]`);
+    if (!items) return true;
+    if (!sec) return items.length === 0;
+    const countEl = sec.querySelector(`[data-feed-count="${kind}"]`);
+    if (countEl) countEl.textContent = String(items.length + Math.max(0, remaining));
+    let moreEl = sec.querySelector(`[data-feed-more="${kind}"]`);
+    if (remaining > 0) {
+      if (!moreEl) {
+        moreEl = document.createElement('button');
+        moreEl.className = 'btn sm ghost feed-more';
+        moreEl.dataset.act = kind === 'news' ? 'feed-more-news' : 'feed-more-releases';
+        moreEl.dataset.feedMore = kind;
+        sec.appendChild(moreEl);
+      }
+      moreEl.textContent = T('显示更多（还有 {n} 条）', { n: remaining });
+      moreEl.style.display = '';
+    } else if (moreEl) {
+      moreEl.style.display = 'none';
+    }
+    const list = sec.querySelector(`[data-feed-list="${kind}"]`);
+    const empty = sec.querySelector(`[data-feed-empty="${kind}"]`);
+    if (!list) {
+      if (items.length === 0) return true;
+      // 之前是空状态，现在有新内容：交回整体渲染一次以建立列表容器。
+      return false;
+    }
+    if (empty && items.length > 0) {
+      empty.hidden = true;
+    }
+    const seenWanted = new Set();
+    const wanted = [];
+    for (const it of items) {
+      const key = kind === 'news' ? feedNewsKey(it) : feedReleaseKey(it);
+      if (seenWanted.has(key)) continue;
+      seenWanted.add(key);
+      wanted.push({ key, html: renderItem(it) });
+    }
+    const existing = new Map();
+    for (const child of Array.from(list.children)) {
+      const k = child.dataset && child.dataset.feedKey;
+      if (k && !existing.has(k)) existing.set(k, child);
+    }
+    const used = new Set();
+    for (let i = 0; i < wanted.length; i++) {
+      const w = wanted[i];
+      let node = existing.get(w.key);
+      if (node) {
+        used.add(w.key);
+        if (node.__feedHtml !== w.html) {
+          const fresh = createFeedNode(w.html);
+          if (fresh) { node.replaceWith(fresh); node = fresh; }
+        }
+      } else {
+        node = createFeedNode(w.html);
+        if (!node) continue;
+      }
+      const at = list.children[i] || null;
+      if (at !== node) list.insertBefore(node, at);
+    }
+    for (const child of Array.from(list.children)) {
+      const k = child.dataset && child.dataset.feedKey;
+      if (k && !used.has(k)) child.remove();
+    }
+    return true;
+  }
+
+  // 流式更新时只增量修补动态列表与顶部统计，不整体重绘页面，避免滚动条、悬停和图片持续抖动。
+  function patchFeedDom() {
+    if (!feedVisible()) return false;
+    const root = document.getElementById('feed-content');
+    const F = S.feed;
+    const d = F.data;
+    if (!root || !d) return false;
+    const { artists, news, releases } = feedCollections();
+    if (!artists.length) return false;
+
+    const statsEl = root.querySelector('[data-feed-stats]');
+    if (statsEl) statsEl.textContent = T('{n} 位歌手 · {m} 条资讯 · {k} 张作品', { n: artists.length, m: news.length, k: releases.length });
+    const updatingEl = root.querySelector('[data-feed-updating]');
+    if (updatingEl) {
+      updatingEl.textContent = F.streaming ? T('正在逐条更新…') : '';
+      updatingEl.hidden = !F.streaming;
+    }
+    const sharedEl = root.querySelector('[data-feed-shared]');
+    if (sharedEl) {
+      if (d.peers_shared) {
+        sharedEl.textContent = T('含 {n} 个在线节点共享', { n: d.peers_shared });
+        sharedEl.hidden = false;
+      } else {
+        sharedEl.textContent = '';
+        sharedEl.hidden = true;
+      }
+    }
+    const updatedEl = root.querySelector('[data-feed-updated]');
+    if (updatedEl) {
+      if (d.updated_at) {
+        updatedEl.textContent = T(' · 更新于 {time}', { time: fmtWhen(d.updated_at * 1000) });
+        updatedEl.hidden = false;
+      } else {
+        updatedEl.textContent = '';
+        updatedEl.hidden = true;
+      }
+    }
+    const refreshBtn = root.querySelector('[data-act="feed-refresh"]');
+    if (refreshBtn) {
+      const busy = F.loading || F.refreshing || F.streaming || !!d.warming;
+      refreshBtn.disabled = !!busy;
+      refreshBtn.textContent = F.refreshing ? T('刷新中…') : T('刷新');
+    }
+    const warnEl = root.querySelector('[data-feed-warn]');
+    if (warnEl) {
+      const warnHtml = `${d.warming ? `<div class="feed-warm">${T('正在后台预热动态，稍后会自动更新…')}</div>` : ''}${d.partial ? `<div class="artist-act-warn feed-warn">${T('部分歌手动态暂时获取失败，内容可能不完整，可稍后刷新重试。')}</div>` : ''}`;
+      if (warnEl.__feedWarn !== warnHtml) {
+        warnEl.innerHTML = warnHtml;
+        warnEl.__feedWarn = warnHtml;
+      }
+      warnEl.hidden = !warnHtml;
+    }
+
+    const tab = F.tab || 'all';
+    let ok = true;
+    const shownNews = tab === 'releases' ? null : news.slice(0, F.newsLimit);
+    const showReleases = tab === 'news' ? null : releases.slice(0, F.releaseLimit);
+    if (!patchFeedSection(root, F, 'news', shownNews, tab === 'releases' ? 0 : Math.max(0, news.length - F.newsLimit), feedNewsItemHtml)) ok = false;
+    if (!patchFeedSection(root, F, 'releases', showReleases, tab === 'news' ? 0 : Math.max(0, releases.length - F.releaseLimit), feedReleaseItemHtml)) ok = false;
+    return ok;
+  }
+
+  function scheduleFeedPatch(delay = 180) {
+    const F = S.feed;
+    if (F.patchTimer) return;
+    F.patchTimer = setTimeout(() => {
+      F.patchTimer = null;
+      if (!feedVisible()) return;
+      if (!patchFeedDom() && document.getElementById('view')) renderFeedKeepFocus();
+    }, delay);
   }
 
   async function loadFeed(force = false) {
@@ -1307,7 +1465,7 @@
     if (F.refreshing) return;
     if (!force && (F.loading || F.streaming)) return;
     if (!force && F.data && !F.data.warming && Date.now() - F.loadedAt < 120000) {
-      if (feedVisible()) renderViewKeepScroll();
+      if (feedVisible()) patchFeedDom();
       return;
     }
     if (F.warmTimer) { clearTimeout(F.warmTimer); F.warmTimer = null; }
@@ -1317,16 +1475,9 @@
     else F.loading = true;
     F.streaming = true;
     F.error = '';
-    if (feedVisible()) renderView();
+    if (feedVisible() && !patchFeedDom()) renderView();
     let gotSnapshot = false;
-    let renderTimer = null;
-    const scheduleRender = () => {
-      if (renderTimer) return;
-      renderTimer = setTimeout(() => {
-        renderTimer = null;
-        if (feedVisible()) renderFeedKeepFocus();
-      }, 100);
-    };
+    const scheduleRender = () => scheduleFeedPatch(180);
     const applySnapshot = (snap) => {
       if (!snap) return;
       F.data = snap;
@@ -1334,7 +1485,8 @@
       F.loading = false;
       gotSnapshot = true;
       if (force) { F.newsLimit = 40; F.releaseLimit = 24; F.warmPolls = 0; }
-      scheduleRender();
+      // 已有动态列表时原地增量更新；首次拿到快照时才整体渲染一次。
+      if (!patchFeedDom() && feedVisible()) renderFeedKeepFocus();
     };
     const applyDone = (ev) => {
       if (!F.data) F.data = { artists: [], total_artists: 0, total_news: 0, total_releases: 0, updated_at: 0, partial: false, refreshed_at: 0 };
@@ -1410,12 +1562,12 @@
       }
     }
     if (seq === F.seq) {
-      if (renderTimer) { clearTimeout(renderTimer); renderTimer = null; }
+      if (F.patchTimer) { clearTimeout(F.patchTimer); F.patchTimer = null; }
       F.loading = false;
       F.refreshing = false;
       F.streaming = false;
       F.abort = null;
-      if (feedVisible()) renderFeedKeepFocus();
+      if (feedVisible() && !patchFeedDom()) renderFeedKeepFocus();
     }
   }
 

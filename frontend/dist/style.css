@@ -558,7 +558,7 @@ body[data-skin="smooth"] .artist-release-item:hover { background: rgba(255, 255,
 
 /* ---------- 动态页 ---------- */
 .feed-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
-.feed-stats { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--sub); font-size: 12.5px; }
+.feed-stats { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--sub); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .feed-updated { color: var(--dim); }
 .feed-warn { margin-bottom: 14px; }
 .feed-sec { margin-bottom: 24px; }
