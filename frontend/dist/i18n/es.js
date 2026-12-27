@@ -568,6 +568,7 @@ window.I18N_DICTS.es = {
   "界面风格": "Estilo de interfaz",
   "经典深色": "Oscuro clásico",
   "Smooth 玻璃": "Cristal Smooth",
+  "云白亮色": "Claro Nube",
   "作者动态": "Actividad del artista",
   "正在汇总近期资讯与作品…": "Recopilando noticias y lanzamientos recientes…",
   "部分来源暂时不可用，内容可能不完整，稍后可点击刷新重试。": "Algunas fuentes no están disponibles temporalmente; los resultados pueden estar incompletos. Intenta actualizar más tarde.",

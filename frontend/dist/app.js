@@ -66,6 +66,7 @@
   const UI_STYLES = [
     { id: 'default', label: '经典深色' },
     { id: 'smooth', label: 'Smooth 玻璃' },
+    { id: 'light', label: '云白亮色' },
   ];
   const UI_STYLE_KEY = 'musicnet.uiStyle';
 
@@ -2369,7 +2370,11 @@
   }
 
   function normalizeUiStyle(id) {
-    return id === 'smooth' ? 'smooth' : 'default';
+    return id === 'smooth' || id === 'light' ? id : 'default';
+  }
+
+  function isGlassUiStyle(id) {
+    return id === 'smooth' || id === 'light';
   }
 
   function readUiStyle() {
@@ -2393,7 +2398,7 @@
     }
     windowCornerRetryCount = 0;
     try {
-      const ret = bridge.SetWindowCornerRadius(styleId === 'smooth' ? 24 : 0);
+      const ret = bridge.SetWindowCornerRadius(isGlassUiStyle(styleId) ? 24 : 0);
       if (ret && typeof ret.catch === 'function') ret.catch(() => {});
     } catch (_) { /* ignore */ }
   }
@@ -2401,11 +2406,11 @@
   function applyUiStyle(id, persist = true) {
     const styleId = normalizeUiStyle(id);
     S.uiStyle = styleId;
-    if (styleId === 'smooth') document.body.dataset.skin = 'smooth';
-    else delete document.body.dataset.skin;
+    if (styleId === 'default') delete document.body.dataset.skin;
+    else document.body.dataset.skin = styleId;
     syncWindowCorner(styleId);
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', styleId === 'smooth' ? '#080b18' : '#0e1016');
+    if (meta) meta.setAttribute('content', styleId === 'light' ? '#e3ecf6' : styleId === 'smooth' ? '#080b18' : '#0e1016');
     if (persist) {
       try { localStorage.setItem(UI_STYLE_KEY, styleId); } catch (_) { /* ignore */ }
     }
@@ -2429,7 +2434,7 @@
     menu.innerHTML = UI_STYLES.map((s) => {
       const on = s.id === S.uiStyle;
       const label = T(s.label);
-      const swatch = s.id === 'smooth' ? '<span class="style-swatch smooth"></span>' : '<span class="style-swatch"></span>';
+      const swatch = s.id === 'smooth' ? '<span class="style-swatch smooth"></span>' : s.id === 'light' ? '<span class="style-swatch light"></span>' : '<span class="style-swatch"></span>';
       return `<button type="button" class="lang-opt style-opt ${on ? 'on' : ''}" role="option" aria-selected="${on}" data-style-id="${esc(s.id)}" title="${esc(label)}">
         ${swatch}<span class="lang-opt-name">${esc(label)}</span>${on ? `<span class="lang-check">${ICON.check}</span>` : ''}
       </button>`;
@@ -5633,7 +5638,7 @@
     const scheduleSyncMax = () => { clearTimeout(maxTimer); maxTimer = setTimeout(syncMaxIcon, 80); };
     let winAnimTimer = 0;
     const toggleMaximise = () => {
-      const smooth = document.body.dataset.skin === 'smooth';
+      const smooth = isGlassUiStyle(document.body.dataset.skin);
       if (smooth) {
         document.body.classList.add('win-animating');
         // 先强制应用无模糊样式，再触发窗口动画，避免动画开头几帧仍在校验毛玻璃
@@ -5641,7 +5646,7 @@
         clearTimeout(winAnimTimer);
         winAnimTimer = setTimeout(() => {
           document.body.classList.remove('win-animating');
-          if (document.body.dataset.skin === 'smooth') applyWindowCornerForce();
+          if (isGlassUiStyle(document.body.dataset.skin)) applyWindowCornerForce();
         }, 340);
       }
       const bridge = window.go && window.go.main && window.go.main.DesktopBridge;
@@ -5659,7 +5664,7 @@
       const bridge = window.go && window.go.main && window.go.main.DesktopBridge;
       if (bridge && typeof bridge.SetWindowCornerRadius === 'function') {
         try {
-          const p = bridge.SetWindowCornerRadius(document.body.dataset.skin === 'smooth' ? 24 : 0);
+          const p = bridge.SetWindowCornerRadius(isGlassUiStyle(document.body.dataset.skin) ? 24 : 0);
           if (p && typeof p.catch === 'function') p.catch(() => {});
         } catch (_) { /* ignore */ }
       }

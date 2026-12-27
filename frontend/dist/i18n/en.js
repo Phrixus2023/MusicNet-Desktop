@@ -568,6 +568,7 @@ window.I18N_DICTS.en = {
   "界面风格": "Interface style",
   "经典深色": "Classic Dark",
   "Smooth 玻璃": "Smooth Glass",
+  "云白亮色": "Cloud Light",
   "作者动态": "Artist activity",
   "正在汇总近期资讯与作品…": "Gathering recent news and releases…",
   "部分来源暂时不可用，内容可能不完整，稍后可点击刷新重试。": "Some sources are temporarily unavailable, so results may be incomplete. Try refreshing again later.",
