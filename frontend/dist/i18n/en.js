@@ -469,6 +469,7 @@ window.I18N_DICTS.en = {
   "部分歌手动态暂时获取失败，内容可能不完整，可稍后刷新重试。": "Some artist updates could not be loaded, so this feed may be incomplete. Try refreshing again later.",
   "正在后台预热动态，稍后会自动更新…": "Preheating updates in the background — this page will refresh automatically.",
   "含 {n} 个在线节点共享": "{n} online node(s) shared",
+  "正在逐条更新…": "Updating item by item…",
   "本次汇总合并了其他在线节点缓存的歌手动态": "This feed also merged cached artist updates shared by other online nodes.",
   "显示更多（还有 {n} 条）": "Show more ({n} remaining)",
   "退出程序": "Quit",

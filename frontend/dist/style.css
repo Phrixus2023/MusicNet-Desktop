@@ -1377,3 +1377,6 @@ body[data-skin="smooth"].win-animating .player {
 
 .feed-shared { color: var(--accent); }
 .feed-warm { margin-bottom: 14px; padding: 8px 11px; border-radius: 10px; background: var(--panel2); border: 1px solid var(--line); color: var(--sub); font-size: 12px; line-height: 1.55; }
+
+.feed-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.feed-updating { color: var(--accent); font-size: 12px; }

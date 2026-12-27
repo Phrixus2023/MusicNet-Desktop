@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"sort"
 	"strings"
@@ -116,6 +117,27 @@ func (s *Server) buildActivityFeedLocked(ctx context.Context, refresh, warm bool
 	return resp
 }
 
+func feedEntryFor(in feedArtistCount, a artist.Activity) feedArtistActivity {
+	if a.Name == "" {
+		a.Name = in.Name
+	}
+	if a.News == nil {
+		a.News = []artist.ActivityItem{}
+	}
+	if a.Releases == nil {
+		a.Releases = []artist.ReleaseItem{}
+	}
+	return feedArtistActivity{
+		Name:      a.Name,
+		Avatar:    a.Avatar,
+		News:      a.News,
+		Releases:  a.Releases,
+		UpdatedAt: a.UpdatedAt,
+		Partial:   a.Partial,
+		SongCount: in.Count,
+	}
+}
+
 // fillFeedResponse 按输入歌手顺序填充响应（CachedActivities 可能只返回部分歌手的缓存，因此按名字匹配）。
 func fillFeedResponse(resp activityFeedResponse, inputs []feedArtistCount, acts []artist.Activity) activityFeedResponse {
 	byName := make(map[string]artist.Activity, len(acts))
@@ -130,35 +152,242 @@ func fillFeedResponse(resp activityFeedResponse, inputs []feedArtistCount, acts 
 		if !ok {
 			a = artist.Activity{Name: in.Name, News: []artist.ActivityItem{}, Releases: []artist.ReleaseItem{}}
 		}
-		if a.Name == "" {
-			a.Name = in.Name
+		entry := feedEntryFor(in, a)
+		resp.Artists = append(resp.Artists, entry)
+		resp.TotalNews += len(entry.News)
+		resp.TotalReleases += len(entry.Releases)
+		if entry.UpdatedAt > resp.UpdatedAt {
+			resp.UpdatedAt = entry.UpdatedAt
 		}
-		if a.News == nil {
-			a.News = []artist.ActivityItem{}
-		}
-		if a.Releases == nil {
-			a.Releases = []artist.ReleaseItem{}
-		}
-		resp.Artists = append(resp.Artists, feedArtistActivity{
-			Name:      a.Name,
-			Avatar:    a.Avatar,
-			News:      a.News,
-			Releases:  a.Releases,
-			UpdatedAt: a.UpdatedAt,
-			Partial:   a.Partial,
-			SongCount: in.Count,
-		})
-		resp.TotalNews += len(a.News)
-		resp.TotalReleases += len(a.Releases)
-		if a.UpdatedAt > resp.UpdatedAt {
-			resp.UpdatedAt = a.UpdatedAt
-		}
-		if a.Partial {
+		if entry.Partial {
 			resp.Partial = true
 		}
 	}
 	resp.TotalArtists = len(resp.Artists)
 	return resp
+}
+
+type feedStreamEvent struct {
+	Type          string                `json:"type"` // snapshot | artists | artist | done
+	Snapshot      *activityFeedResponse `json:"snapshot,omitempty"`
+	Artist        *feedArtistActivity   `json:"artist,omitempty"`
+	Artists       []feedArtistActivity  `json:"artists,omitempty"`
+	TotalArtists  int                   `json:"total_artists"`
+	TotalNews     int                   `json:"total_news"`
+	TotalReleases int                   `json:"total_releases"`
+	UpdatedAt     int64                 `json:"updated_at"`
+	Partial       bool                  `json:"partial"`
+	RefreshedAt   int64                 `json:"refreshed_at"`
+	PeersShared   int                   `json:"peers_shared"`
+	Warming       bool                  `json:"warming"`
+}
+
+// handleActivityFeedStream 以 NDJSON 流式返回动态汇总：
+//   - snapshot：立即发送本机已缓存的完整快照，页面无需等待即可展示；
+//   - artists：合并在线节点快照后，发送因此发生变化的歌手条目；
+//   - artist：后台抓取每完成一位过期/缺失歌手就立即推送一条；
+//   - done：最终统计信息（含 peers_shared / partial / refreshed_at / warming）。
+//
+// 后台预热进行中时直接发送缓存快照并标记 warming=true，由前端稍后重连。
+func (s *Server) handleActivityFeedStream(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		s.handleActivityFeed(w, r)
+		return
+	}
+	refresh := r.URL.Query().Get("refresh") == "1" || strings.EqualFold(r.URL.Query().Get("refresh"), "true")
+	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	flusher.Flush()
+
+	enc := json.NewEncoder(w)
+	streamCtx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	send := func(ev feedStreamEvent) bool {
+		if streamCtx.Err() != nil {
+			return false
+		}
+		if err := enc.Encode(ev); err != nil {
+			cancel()
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+	sendDone := func(resp activityFeedResponse) {
+		send(feedStreamEvent{
+			Type:          "done",
+			TotalArtists:  resp.TotalArtists,
+			TotalNews:     resp.TotalNews,
+			TotalReleases: resp.TotalReleases,
+			UpdatedAt:     resp.UpdatedAt,
+			Partial:       resp.Partial,
+			RefreshedAt:   resp.RefreshedAt,
+			PeersShared:   resp.PeersShared,
+			Warming:       resp.Warming,
+		})
+	}
+
+	if !refresh && s.feedWarming.Load() {
+		resp := s.cachedActivityFeed(streamCtx)
+		if !send(feedStreamEvent{Type: "snapshot", Snapshot: &resp}) {
+			return
+		}
+		sendDone(resp)
+		return
+	}
+
+	// 先用纯本地缓存构建首屏快照（不触发任何网络请求），保证页面立即有内容可显示。
+	inputs := s.collectFeedArtists(streamCtx, false)
+	base := activityFeedResponse{
+		Artists:     []feedArtistActivity{},
+		RefreshedAt: time.Now().Unix(),
+		PeersShared: int(s.feedLastShared.Load()),
+		Warming:     false,
+	}
+	names := make([]string, len(inputs))
+	inputByKey := make(map[string]feedArtistCount, len(inputs))
+	for i, in := range inputs {
+		names[i] = in.Name
+		inputByKey[artist.ActivityNameKey(in.Name)] = in
+	}
+	var cachedActs []artist.Activity
+	if s.d.Artists != nil {
+		cachedActs = s.d.Artists.CachedActivities(names)
+	}
+	initial := fillFeedResponse(base, inputs, cachedActs)
+	// 先发送本机缓存快照，再排队等待构建锁：即使后台预热正占用锁，页面也能立即显示已有内容。
+	if !send(feedStreamEvent{Type: "snapshot", Snapshot: &initial}) {
+		return
+	}
+
+	s.feedBuildMu.Lock()
+	defer s.feedBuildMu.Unlock()
+
+	// 等锁期间预热可能补齐了收藏歌单曲目，若歌手集合有新增或歌曲数变化则补发一次快照。
+	lockedInputs := s.collectFeedArtists(streamCtx, true)
+	changed := len(lockedInputs) != len(inputs)
+	if !changed {
+		for i, in := range lockedInputs {
+			if i >= len(inputs) || artist.ActivityNameKey(in.Name) != artist.ActivityNameKey(inputs[i].Name) || in.Count != inputs[i].Count {
+				changed = true
+				break
+			}
+		}
+	}
+	if changed {
+		inputs = lockedInputs
+		names = make([]string, len(inputs))
+		inputByKey = make(map[string]feedArtistCount, len(inputs))
+		for i, in := range inputs {
+			names[i] = in.Name
+			inputByKey[artist.ActivityNameKey(in.Name)] = in
+		}
+		var lockedCached []artist.Activity
+		if s.d.Artists != nil {
+			lockedCached = s.d.Artists.CachedActivities(names)
+		}
+		lockedBase := base
+		lockedBase.PeersShared = int(s.feedLastShared.Load())
+		lockedBase.RefreshedAt = time.Now().Unix()
+		lockedSnap := fillFeedResponse(lockedBase, inputs, lockedCached)
+		if !send(feedStreamEvent{Type: "snapshot", Snapshot: &lockedSnap}) {
+			return
+		}
+		_ = lockedSnap
+	}
+	if len(inputs) == 0 {
+		base.RefreshedAt = time.Now().Unix()
+		sendDone(base)
+		return
+	}
+
+	remoteChanged := false
+	if !refresh && s.d.P2P != nil && s.d.Artists != nil {
+		pctx, pcancel := context.WithTimeout(streamCtx, 4*time.Second)
+		batch := s.d.P2P.RemoteActivities(pctx, names)
+		pcancel()
+		if len(batch.Activities) > 0 {
+			remoteChanged = s.d.Artists.ImportRemote(batch.Activities)
+		}
+		if batch.Peers > 0 {
+			s.feedLastShared.Store(int64(batch.Peers))
+			remoteKeys := make(map[string]bool, len(batch.Activities))
+			for _, a := range batch.Activities {
+				if k := artist.ActivityNameKey(a.Name); k != "" {
+					remoteKeys[k] = true
+				}
+			}
+			updatedActs := s.d.Artists.CachedActivities(names)
+			updatedByKey := make(map[string]artist.Activity, len(updatedActs))
+			for _, a := range updatedActs {
+				updatedByKey[artist.ActivityNameKey(a.Name)] = a
+			}
+			changed := make([]feedArtistActivity, 0, len(remoteKeys))
+			for _, in := range inputs {
+				key := artist.ActivityNameKey(in.Name)
+				if !remoteKeys[key] {
+					continue
+				}
+				if a, ok := updatedByKey[key]; ok {
+					changed = append(changed, feedEntryFor(in, a))
+				}
+			}
+			if len(changed) > 0 {
+				if !send(feedStreamEvent{Type: "artists", Artists: changed, PeersShared: batch.Peers}) {
+					return
+				}
+			}
+		}
+	}
+
+	staleNames := names
+	if !refresh && s.d.Artists != nil {
+		staleNames = s.d.Artists.StaleActivityNames(names)
+	}
+	if s.d.Artists != nil && len(staleNames) > 0 {
+		s.d.Artists.ActivitiesEach(streamCtx, staleNames, refresh, 6, func(_ int, name string, a artist.Activity) {
+			if streamCtx.Err() != nil {
+				return
+			}
+			in, ok := inputByKey[artist.ActivityNameKey(name)]
+			if !ok {
+				in = feedArtistCount{Name: name}
+			}
+			entry := feedEntryFor(in, a)
+			if !send(feedStreamEvent{Type: "artist", Artist: &entry}) {
+				cancel()
+			}
+		})
+		if streamCtx.Err() != nil {
+			return
+		}
+	}
+
+	finalResp := base
+	if s.d.Artists != nil {
+		finalActs := s.d.Artists.CachedActivities(names)
+		for _, a := range finalActs {
+			finalResp.TotalNews += len(a.News)
+			finalResp.TotalReleases += len(a.Releases)
+			if a.UpdatedAt > finalResp.UpdatedAt {
+				finalResp.UpdatedAt = a.UpdatedAt
+			}
+			if a.Partial {
+				finalResp.Partial = true
+			}
+		}
+	}
+	finalResp.TotalArtists = len(inputs)
+	finalResp.RefreshedAt = time.Now().Unix()
+	sendDone(finalResp)
+	if s.d.P2P != nil && (refresh || remoteChanged || len(staleNames) > 0) {
+		s.d.P2P.PublishActivitiesAsync()
+	}
+	if s.d.Logf != nil {
+		s.d.Logf("[activity] 动态流式汇总完成: 歌手=%d 抓取=%d 节点贡献=%d", len(inputs), len(staleNames), finalResp.PeersShared)
+	}
 }
 
 // StartActivityFeedWarm 启动动态后台预热循环：启动 3 秒后先预热一次，之后每 10 分钟一次，

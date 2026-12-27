@@ -469,6 +469,7 @@ window.I18N_DICTS.es = {
   "部分歌手动态暂时获取失败，内容可能不完整，可稍后刷新重试。": "No se pudieron cargar algunas novedades de artistas; el contenido puede estar incompleto. Intenta actualizar más tarde.",
   "正在后台预热动态，稍后会自动更新…": "Precalentando novedades en segundo plano; se actualizará automáticamente.",
   "含 {n} 个在线节点共享": "compartido por {n} nodo(s) en línea",
+  "正在逐条更新…": "Actualizando entrada por entrada…",
   "本次汇总合并了其他在线节点缓存的歌手动态": "Este resumen combinó novedades de artistas en caché compartidas por otros nodos en línea.",
   "显示更多（还有 {n} 条）": "Mostrar más (quedan {n})",
   "退出程序": "Salir",

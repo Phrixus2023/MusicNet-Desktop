@@ -79,4 +79,30 @@ func TestActivityFeedCollectsFavoriteAndPlaylistArtists(t *testing.T) {
 	if got["Radiohead"] != 1 || got["Taylor Swift"] != 1 {
 		t.Fatalf("unexpected counts: %+v", got)
 	}
+
+	// 流式接口应至少先发送 snapshot（含全部歌手），再发送 done。
+	rec2 := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/api/activity/feed/stream", nil))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("stream status = %d: %s", rec2.Code, rec2.Body.String())
+	}
+	dec := json.NewDecoder(rec2.Body)
+	var first feedStreamEvent
+	if err := dec.Decode(&first); err != nil {
+		t.Fatalf("decode stream: %v", err)
+	}
+	if first.Type != "snapshot" || first.Snapshot == nil || first.Snapshot.TotalArtists != 3 {
+		t.Fatalf("first stream event = %+v", first)
+	}
+	var last feedStreamEvent
+	for {
+		var ev feedStreamEvent
+		if err := dec.Decode(&ev); err != nil {
+			break
+		}
+		last = ev
+	}
+	if last.Type != "done" || last.TotalArtists != 3 {
+		t.Fatalf("last stream event = %+v", last)
+	}
 }

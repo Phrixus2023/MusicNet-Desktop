@@ -10,12 +10,13 @@ import (
 )
 
 // startDesktopStreamServer 在桌面壳模式下额外启动一个仅监听回环地址的 HTTP 服务，
-// 只暴露共享歌单流式接口。Wails v2 的 AssetServer 在 Windows 上会等整个响应结束后
+// 只暴露流式接口（共享歌单、动态）。Wails v2 的 AssetServer 在 Windows 上会等整个响应结束后
 // 才交给 WebView2，无法边收边渲染；前端通过 DesktopBridge.LocalStreamBase() 拿到该地址，
 // 直接请求它来绕过缓冲。
 func startDesktopStreamServer(handler http.Handler) (string, func(), error) {
 	mux := http.NewServeMux()
 	mux.Handle("/api/network/playlists/stream", handler)
+	mux.Handle("/api/activity/feed/stream", handler)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return "", nil, err

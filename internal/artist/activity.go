@@ -60,8 +60,8 @@ type storedActivityFile struct {
 const activityCacheVersion = 4
 
 const (
-	maxMergedNewsItems     = 20
-	maxMergedReleaseItems  = 12
+	maxMergedNewsItems    = 20
+	maxMergedReleaseItems = 12
 )
 
 // ActivityNameKey 返回跨节点匹配歌手动态用的规范化键（去合作歌手、忽略大小写/标点并折叠常见繁体字）。
@@ -382,6 +382,12 @@ func (s *Service) Activity(ctx context.Context, rawName string, refresh bool) Ac
 // 同一时间最多并发 concurrency 个歌手的抓取，逐个歌手仍复用 30 分钟本地缓存；
 // refresh=true 时强制刷新每个歌手。用于「动态」页汇总收藏与歌单里的全部歌手。
 func (s *Service) Activities(ctx context.Context, rawNames []string, refresh bool, concurrency int) []Activity {
+	return s.ActivitiesEach(ctx, rawNames, refresh, concurrency, nil)
+}
+
+// ActivitiesEach 与 Activities 相同，但每完成一位歌手就通过 onResult 回调一次（按完成顺序），
+// 供「动态」页按条流式更新；返回的切片仍按输入顺序排列。callback 在单个收集协程中串行调用，无需加锁。
+func (s *Service) ActivitiesEach(ctx context.Context, rawNames []string, refresh bool, concurrency int, onResult func(index int, name string, a Activity)) []Activity {
 	if concurrency <= 0 {
 		concurrency = 6
 	}
@@ -409,31 +415,91 @@ func (s *Service) Activities(ctx context.Context, rawNames []string, refresh boo
 	if concurrency > len(names) {
 		concurrency = len(names)
 	}
-	jobs := make(chan int)
+	normalize := func(a *Activity, name string) {
+		if a.Name == "" {
+			a.Name = name
+		}
+		if a.News == nil {
+			a.News = []ActivityItem{}
+		}
+		if a.Releases == nil {
+			a.Releases = []ReleaseItem{}
+		}
+	}
+	type activityResult struct {
+		idx int
+		act Activity
+	}
+	jobs := make(chan int, len(names))
+	for i := range names {
+		jobs <- i
+	}
+	close(jobs)
+	results := make(chan activityResult, concurrency)
 	var wg sync.WaitGroup
 	for w := 0; w < concurrency; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for i := range jobs {
-				out[i] = s.Activity(ctx, names[i], refresh)
+				if ctx.Err() != nil {
+					return
+				}
+				a := s.Activity(ctx, names[i], refresh)
+				normalize(&a, names[i])
+				results <- activityResult{idx: i, act: a}
 			}
 		}()
 	}
-	for i := range names {
-		jobs <- i
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+	for r := range results {
+		out[r.idx] = r.act
+		if onResult != nil {
+			onResult(r.idx, names[r.idx], r.act)
+		}
 	}
-	close(jobs)
-	wg.Wait()
 	for i := range out {
 		if out[i].Name == "" {
-			out[i].Name = names[i]
+			normalize(&out[i], names[i])
 		}
-		if out[i].News == nil {
-			out[i].News = []ActivityItem{}
+	}
+	return out
+}
+
+// StaleActivityNames 返回需要重新抓取的歌手：没有缓存、标记过期（UpdatedAt<=0）或超过缓存有效期。
+// 已命中的远端节点动态只要仍在有效期内就不会出现在结果里，从而直接复用、减少外部抓取。
+func (s *Service) StaleActivityNames(rawNames []string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seen := map[string]bool{}
+	out := make([]string, 0, len(rawNames))
+	for _, raw := range rawNames {
+		name := CleanName(raw)
+		if name == "" {
+			continue
 		}
-		if out[i].Releases == nil {
-			out[i].Releases = []ReleaseItem{}
+		key := normName(name)
+		if key == "" {
+			key = name
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		_, cached := s.activityEntryLocked(name)
+		if cached == nil {
+			out = append(out, name)
+			continue
+		}
+		ttl := s.activityTTL
+		if cached.Partial {
+			ttl = s.activityPartialTTL
+		}
+		if cached.UpdatedAt <= 0 || s.now().Sub(time.Unix(cached.UpdatedAt, 0)) >= ttl {
+			out = append(out, name)
 		}
 	}
 	return out
