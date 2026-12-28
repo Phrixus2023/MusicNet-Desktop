@@ -53,28 +53,43 @@ type UpdatePart struct {
 	Size int64  `json:"size"`
 }
 
+// UpdateArtifact 描述同一份更新共享包里某个平台的安装包（桌面端或安卓端）。
+// 安卓包与桌面版各自独立发版，因此版本号允许不同；两者共用同一份签名清单与节点指针，
+// 老客户端会忽略多出来的 android 字段，仍按桌面版字段检查更新。
+type UpdateArtifact struct {
+	Version  string       `json:"version"`
+	FileName string       `json:"file_name"`
+	Size     int64        `json:"size"`
+	Hash     string       `json:"hash"`
+	Parts    []UpdatePart `json:"parts,omitempty"`
+	// Path 仅在本机内存中使用，不进入 update.json / 网络清单。
+	Path string `json:"-"`
+}
+
 // UpdateManifest 是更新包的签名总清单（放在 chunk 内容寻址层，由发布节点签名）。
 type UpdateManifest struct {
-	Version     string       `json:"version"`
-	Node        string       `json:"node"`
-	FileName    string       `json:"file_name"`
-	Size        int64        `json:"size"`
-	Hash        string       `json:"hash"`
-	Notes       string       `json:"notes,omitempty"`
-	PublishedAt int64        `json:"published_at"`
-	Parts       []UpdatePart `json:"parts"`
+	Version     string          `json:"version"`
+	Node        string          `json:"node"`
+	FileName    string          `json:"file_name"`
+	Size        int64           `json:"size"`
+	Hash        string          `json:"hash"`
+	Notes       string          `json:"notes,omitempty"`
+	PublishedAt int64           `json:"published_at"`
+	Parts       []UpdatePart    `json:"parts"`
+	Android     *UpdateArtifact `json:"android,omitempty"`
 }
 
 // UpdateLocalInfo 是本机当前共享的更新包信息。
 type UpdateLocalInfo struct {
-	Version     string       `json:"version"`
-	FileName    string       `json:"file_name"`
-	Size        int64        `json:"size"`
-	Hash        string       `json:"hash"`
-	Notes       string       `json:"notes,omitempty"`
-	PublishedAt int64        `json:"published_at"`
-	Parts       []UpdatePart `json:"parts,omitempty"`
-	Path        string       `json:"path,omitempty"`
+	Version     string          `json:"version"`
+	FileName    string          `json:"file_name"`
+	Size        int64           `json:"size"`
+	Hash        string          `json:"hash"`
+	Notes       string          `json:"notes,omitempty"`
+	PublishedAt int64           `json:"published_at"`
+	Parts       []UpdatePart    `json:"parts,omitempty"`
+	Android     *UpdateArtifact `json:"android,omitempty"`
+	Path        string          `json:"path,omitempty"`
 }
 
 // UpdatePeerInfo 是节点引用。
@@ -96,9 +111,18 @@ type UpdateAvailable struct {
 	Peers         []UpdatePeerInfo `json:"peers"`
 }
 
+// UpdateAvailableArtifact 是网络中发现的最新安卓安装包及可提供它的在线节点。
+type UpdateAvailableArtifact struct {
+	UpdateArtifact
+	PublisherID   string           `json:"publisher_id,omitempty"`
+	PublisherName string           `json:"publisher_name,omitempty"`
+	Peers         []UpdatePeerInfo `json:"peers"`
+}
+
 // UpdateTask 是当前/最近一次更新包下载任务的状态。
 type UpdateTask struct {
-	State       string           `json:"state"` // preparing | downloading | verifying | ready | error
+	State       string           `json:"state"`          // preparing | downloading | verifying | ready | error
+	Kind        string           `json:"kind,omitempty"` // windows | android
 	Version     string           `json:"version,omitempty"`
 	FileName    string           `json:"file_name,omitempty"`
 	Hash        string           `json:"hash,omitempty"`
@@ -129,6 +153,7 @@ type updateResumeMeta struct {
 type UpdateDownloadRecord struct {
 	ID         int64            `json:"id"`
 	At         int64            `json:"at"`
+	Kind       string           `json:"kind,omitempty"` // windows | android
 	Version    string           `json:"version"`
 	FileName   string           `json:"file_name,omitempty"`
 	Hash       string           `json:"hash,omitempty"`
@@ -154,21 +179,22 @@ type UpdateServeRecord struct {
 
 // UpdateStatus 是更新页的完整状态。
 type UpdateStatus struct {
-	Enabled        bool                   `json:"enabled"`
-	CurrentVersion string                 `json:"current_version"`
-	Seeding        bool                   `json:"seeding"`
-	Local          *UpdateLocalInfo       `json:"local,omitempty"`
-	Publishing     bool                   `json:"publishing"`
-	PublishDone    int                    `json:"publish_done"`
-	PublishTotal   int                    `json:"publish_total"`
-	PublishError   string                 `json:"publish_error,omitempty"`
-	Checking       bool                   `json:"checking"`
-	CheckedAt      int64                  `json:"checked_at,omitempty"`
-	CheckError     string                 `json:"check_error,omitempty"`
-	Available      *UpdateAvailable       `json:"available,omitempty"`
-	Task           *UpdateTask            `json:"task,omitempty"`
-	Downloads      []UpdateDownloadRecord `json:"downloads"`
-	Serves         []UpdateServeRecord    `json:"serves"`
+	Enabled          bool                     `json:"enabled"`
+	CurrentVersion   string                   `json:"current_version"`
+	Seeding          bool                     `json:"seeding"`
+	Local            *UpdateLocalInfo         `json:"local,omitempty"`
+	Publishing       bool                     `json:"publishing"`
+	PublishDone      int                      `json:"publish_done"`
+	PublishTotal     int                      `json:"publish_total"`
+	PublishError     string                   `json:"publish_error,omitempty"`
+	Checking         bool                     `json:"checking"`
+	CheckedAt        int64                    `json:"checked_at,omitempty"`
+	CheckError       string                   `json:"check_error,omitempty"`
+	Available        *UpdateAvailable         `json:"available,omitempty"`
+	AndroidAvailable *UpdateAvailableArtifact `json:"android_available,omitempty"`
+	Task             *UpdateTask              `json:"task,omitempty"`
+	Downloads        []UpdateDownloadRecord   `json:"downloads"`
+	Serves           []UpdateServeRecord      `json:"serves"`
 }
 
 type updateServeTarget struct {
@@ -179,20 +205,21 @@ type updateServeTarget struct {
 }
 
 type updateState struct {
-	mu             sync.Mutex
-	local          *UpdateLocalInfo
-	publishing     bool
-	pubDone        int
-	pubTotal       int
-	pubErr         string
-	lastPublished  int64
-	checking       bool
-	checkedAt      int64
-	checkErr       string
-	available      *UpdateAvailable
-	task           *UpdateTask
-	downloadBusy   bool
-	installPending bool
+	mu               sync.Mutex
+	local            *UpdateLocalInfo
+	publishing       bool
+	pubDone          int
+	pubTotal         int
+	pubErr           string
+	lastPublished    int64
+	checking         bool
+	checkedAt        int64
+	checkErr         string
+	available        *UpdateAvailable
+	androidAvailable *UpdateAvailableArtifact
+	task             *UpdateTask
+	downloadBusy     bool
+	installPending   bool
 }
 
 type updateHistoryFile struct {
@@ -230,6 +257,15 @@ func (s *Service) initUpdate() {
 	}
 	info.Path = p
 	info.Size = fileSize(p)
+	if info.Android != nil {
+		ap := filepath.Join(dir, filepath.Base(info.Android.FileName))
+		if ast, aerr := os.Stat(ap); aerr == nil && !ast.IsDir() && ast.Size() > 0 {
+			info.Android.Path = ap
+			info.Android.Size = ast.Size()
+		} else {
+			info.Android = nil
+		}
+	}
 	s.upd.mu.Lock()
 	s.upd.local = &info
 	s.upd.mu.Unlock()
@@ -352,8 +388,30 @@ func safePackageName(name, version string) string {
 		}
 	}
 	out := strings.Trim(b.String(), ".")
-	if out == "" || !strings.HasSuffix(strings.ToLower(out), ".exe") {
+	lower := strings.ToLower(out)
+	if out == "" || (!strings.HasSuffix(lower, ".exe") && !strings.HasSuffix(lower, ".apk")) {
 		return safeFileName(version)
+	}
+	return out
+}
+
+func safeAndroidPackageName(name, version string) string {
+	name = strings.TrimSpace(filepath.Base(strings.ReplaceAll(strings.TrimSpace(name), "\\", "/")))
+	var b strings.Builder
+	for _, r := range name {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '.' || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	out := strings.Trim(b.String(), ".")
+	if out == "" || !strings.HasSuffix(strings.ToLower(out), ".apk") {
+		v := strings.TrimPrefix(strings.TrimSpace(version), "v")
+		if v == "" {
+			v = "update"
+		}
+		return "musicnet-android-" + v + ".apk"
 	}
 	return out
 }
@@ -391,6 +449,10 @@ func (s *Service) PrepareInstallUpdate() error {
 	if task == nil || task.State != "ready" || strings.TrimSpace(task.Path) == "" {
 		s.upd.mu.Unlock()
 		return errors.New("请先下载完成并校验更新包")
+	}
+	if task.Kind == "android" || strings.HasSuffix(strings.ToLower(task.FileName), ".apk") {
+		s.upd.mu.Unlock()
+		return errors.New("这是安卓版安装包，不能安装到桌面版；请传到手机安装")
 	}
 	src, wantHash, version := task.Path, task.Hash, task.Version
 	s.upd.mu.Unlock()
@@ -604,20 +666,97 @@ func (s *Service) autoCheckUpdate() {
 		cp.Peers = append([]UpdatePeerInfo(nil), s.upd.available.Peers...)
 		prev = &cp
 	}
+	var prevAndroid *UpdateAvailableArtifact
+	if s.upd.androidAvailable != nil {
+		cp := *s.upd.androidAvailable
+		cp.Parts = append([]UpdatePart(nil), s.upd.androidAvailable.Parts...)
+		cp.Peers = append([]UpdatePeerInfo(nil), s.upd.androidAvailable.Peers...)
+		prevAndroid = &cp
+	}
 	s.upd.mu.Unlock()
 	if checking {
 		return
 	}
 	// 后台查询失败时保留之前已发现的更新，避免网络瞬断让侧边栏提示闪烁消失；
 	// 如果能正常完成查询且没有更高版本，CheckUpdate 会把 available 清空。
-	if _, err := s.CheckUpdate(); err != nil && prev != nil {
+	if _, err := s.CheckUpdate(); err != nil && (prev != nil || prevAndroid != nil) {
 		s.upd.mu.Lock()
-		if s.upd.available == nil {
+		if s.upd.available == nil && prev != nil {
 			s.upd.available = prev
 			s.upd.checkErr = ""
 		}
+		if s.upd.androidAvailable == nil && prevAndroid != nil {
+			s.upd.androidAvailable = prevAndroid
+		}
 		s.upd.mu.Unlock()
 	}
+}
+
+// androidAPKVersion 从 MusicNet 安卓安装包文件名解析版本号（如 MusicNet-Android-v0.1.97.apk）。
+// 只识别带 musicnet + android 的 APK，避免误把用户其它 APK 当更新包共享或清理。
+func androidAPKVersion(name string) string {
+	lower := strings.ToLower(filepath.Base(strings.TrimSpace(name)))
+	if !strings.HasSuffix(lower, ".apk") || !strings.Contains(lower, "musicnet") || !strings.Contains(lower, "android") {
+		return ""
+	}
+	base := strings.TrimSuffix(lower, ".apk")
+	i := strings.Index(base, "android")
+	rest := strings.TrimLeft(base[i+len("android"):], "-_ ")
+	rest = strings.TrimPrefix(rest, "v")
+	ver, err := normalizeUpdateVersion(rest)
+	if err != nil {
+		return ""
+	}
+	return ver
+}
+
+// sharedAndroidSource 返回当前节点已持有、应继续加入共享的安卓安装包。
+// 不扫描数据目录：只沿用上一次已登记的共享安卓包，或通过 MUSICNET_UPDATE_ANDROID 显式指定文件。
+func (s *Service) sharedAndroidSource(prev *UpdateArtifact) (string, string) {
+	usable := func(p string) bool {
+		st, err := os.Stat(p)
+		return err == nil && !st.IsDir() && st.Size() > 0 && st.Size() <= maxUpdateBytes
+	}
+	var src, ver string
+	if prev != nil {
+		p := strings.TrimSpace(prev.Path)
+		if p == "" && strings.TrimSpace(prev.FileName) != "" {
+			p = filepath.Join(s.updateDir(), filepath.Base(prev.FileName))
+		}
+		if p != "" && usable(p) {
+			v := strings.TrimSpace(prev.Version)
+			if v == "" {
+				v = androidAPKVersion(filepath.Base(p))
+			}
+			if v != "" {
+				src, ver = p, v
+			}
+		}
+	}
+	if env := strings.TrimSpace(os.Getenv("MUSICNET_UPDATE_ANDROID")); env != "" && usable(env) {
+		if v := androidAPKVersion(filepath.Base(env)); v != "" {
+			if ver == "" || compareVersion(v, ver) > 0 {
+				src, ver = env, v
+			}
+		}
+	}
+	return src, ver
+}
+
+// removeOldSharedAndroid 只删除本机 updates 根目录里上一次登记共享的旧安卓包，不触碰用户目录。
+func (s *Service) removeOldSharedAndroid(old *UpdateArtifact, keepPath string) {
+	if old == nil || strings.TrimSpace(old.Path) == "" {
+		return
+	}
+	oldPath := filepath.Clean(old.Path)
+	keepClean := filepath.Clean(keepPath)
+	if strings.EqualFold(oldPath, keepClean) {
+		return
+	}
+	if !strings.EqualFold(filepath.Dir(oldPath), filepath.Clean(s.updateDir())) {
+		return
+	}
+	_ = os.Remove(oldPath)
 }
 
 func (s *Service) autoShareSelf() {
@@ -662,6 +801,12 @@ func (s *Service) autoShareSelf() {
 		s.upd.mu.Unlock()
 		return
 	}
+	var prevAndroid *UpdateArtifact
+	if s.upd.local != nil && s.upd.local.Android != nil {
+		ac := *s.upd.local.Android
+		ac.Parts = append([]UpdatePart(nil), s.upd.local.Android.Parts...)
+		prevAndroid = &ac
+	}
 	s.upd.publishing = true
 	s.upd.pubDone = 0
 	s.upd.pubTotal = 0
@@ -691,7 +836,33 @@ func (s *Service) autoShareSelf() {
 		fail(fmt.Errorf("保存当前版本文件失败: %w", err))
 		return
 	}
-	// 只保留一个可见更新包：删除 updates 根目录里旧版本的 musicnet-*.exe。
+
+	// 可选附带共享已持有/显式指定的安卓安装包；安卓包有问题不影响桌面版更新包正常共享。
+	var android *UpdateArtifact
+	if androidSrc, androidVer := s.sharedAndroidSource(prevAndroid); androidSrc != "" {
+		androidName := safeAndroidPackageName(fmt.Sprintf("musicnet-android-%s.apk", androidVer), androidVer)
+		androidTarget := filepath.Join(dir, androidName)
+		androidTmp := androidTarget + ".new"
+		asum, asize, aparts, aerr := copyAndHashUpdate(androidSrc, androidTmp)
+		if aerr == nil && len(aparts) > maxUpdateParts {
+			aerr = fmt.Errorf("安卓包分段过多（%d 段，上限 %d 段）", len(aparts), maxUpdateParts)
+		}
+		if aerr == nil {
+			aerr = os.Rename(androidTmp, androidTarget)
+		}
+		if aerr != nil {
+			_ = os.Remove(androidTmp)
+			s.cfg.Logf("[update] 安卓安装包未纳入共享（桌面更新包不受影响）: %v", aerr)
+		} else {
+			android = &UpdateArtifact{
+				Version: androidVer, FileName: androidName, Size: asize, Hash: asum, Parts: aparts, Path: androidTarget,
+			}
+			s.removeOldSharedAndroid(prevAndroid, androidTarget)
+			s.cfg.Logf("[update] 已附带安卓版 v%s（%.1f MB，%d 段，安装包 %s）", androidVer, float64(asize)/(1<<20), len(aparts), androidName)
+		}
+	}
+
+	// 只保留一个可见桌面更新包：删除 updates 根目录里旧版本的 musicnet-*.exe。
 	if entries, err := os.ReadDir(dir); err == nil {
 		for _, e := range entries {
 			if e.IsDir() {
@@ -706,16 +877,20 @@ func (s *Service) autoShareSelf() {
 	}
 	info := &UpdateLocalInfo{
 		Version: ver, FileName: fileName, Size: size, Hash: sum,
-		PublishedAt: time.Now().UnixMilli(), Parts: parts, Path: target,
+		PublishedAt: time.Now().UnixMilli(), Parts: parts, Android: android, Path: target,
 	}
 	if err := s.saveLocalUpdate(info); err != nil {
 		fail(fmt.Errorf("保存更新元数据失败: %w", err))
 		return
 	}
+	totalParts := len(parts)
+	if android != nil {
+		totalParts += len(android.Parts)
+	}
 	s.upd.mu.Lock()
 	s.upd.local = info
 	s.upd.pubDone = 0
-	s.upd.pubTotal = len(parts) + 1
+	s.upd.pubTotal = totalParts + 1
 	s.upd.mu.Unlock()
 	if err := s.publishUpdateNetwork(info); err != nil {
 		fail(fmt.Errorf("发布当前版本失败: %w", err))
@@ -726,7 +901,137 @@ func (s *Service) autoShareSelf() {
 	s.upd.lastPublished = time.Now().UnixMilli()
 	s.upd.pubErr = ""
 	s.upd.mu.Unlock()
-	s.cfg.Logf("[update] 已自动共享当前版本 v%s（%.1f MB，%d 段，更新包 %s）", info.Version, float64(info.Size)/(1<<20), len(info.Parts), info.FileName)
+	if android != nil {
+		s.cfg.Logf("[update] 已自动共享当前版本 v%s（%.1f MB，%d 段，更新包 %s；含安卓版 v%s）", info.Version, float64(info.Size)/(1<<20), len(info.Parts), info.FileName, android.Version)
+	} else {
+		s.cfg.Logf("[update] 已自动共享当前版本 v%s（%.1f MB，%d 段，更新包 %s）", info.Version, float64(info.Size)/(1<<20), len(info.Parts), info.FileName)
+	}
+}
+
+// promoteDownloadedAndroid 把本节点刚下载并校验通过的最新安卓包加入本机共享。
+// 不扫描任何目录：节点真正持有这份安卓包后，才把它登记到共享清单并重新发布。
+func (s *Service) promoteDownloadedAndroid(artifact *UpdateArtifact, srcPath string) {
+	if s == nil || artifact == nil || strings.TrimSpace(srcPath) == "" {
+		return
+	}
+	ver := strings.TrimSpace(artifact.Version)
+	if ver == "" {
+		return
+	}
+	waitIdle := func(limit time.Duration) bool {
+		deadline := time.Now().Add(limit)
+		for {
+			s.upd.mu.Lock()
+			busy := s.upd.publishing
+			s.upd.mu.Unlock()
+			if !busy {
+				return true
+			}
+			if time.Now().After(deadline) {
+				return false
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	if !waitIdle(60 * time.Second) {
+		s.cfg.Logf("[update] 安卓版 v%s 暂未加入共享：更新发布仍在进行", ver)
+		return
+	}
+	s.upd.mu.Lock()
+	local := s.upd.local
+	if local == nil || strings.TrimSpace(local.Version) == "" || s.upd.publishing {
+		s.upd.mu.Unlock()
+		return
+	}
+	if local.Android != nil {
+		if compareVersion(local.Android.Version, ver) > 0 {
+			s.upd.mu.Unlock()
+			return
+		}
+		if local.Android.Version == ver && strings.EqualFold(local.Android.Hash, artifact.Hash) {
+			s.upd.mu.Unlock()
+			return
+		}
+	}
+	var oldCopy *UpdateArtifact
+	if local.Android != nil {
+		oc := *local.Android
+		oc.Parts = append([]UpdatePart(nil), local.Android.Parts...)
+		oldCopy = &oc
+	}
+	s.upd.mu.Unlock()
+
+	dir := s.updateDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		s.cfg.Logf("[update] 安卓版加入共享失败（创建目录）: %v", err)
+		return
+	}
+	name := safeAndroidPackageName(fmt.Sprintf("musicnet-android-%s.apk", ver), ver)
+	target := filepath.Join(dir, name)
+	tmp := target + ".new"
+	sum, size, parts, err := copyAndHashUpdate(srcPath, tmp)
+	if err == nil && (size != artifact.Size || !strings.EqualFold(sum, artifact.Hash)) {
+		err = errors.New("安卓安装包校验与共享清单不符")
+	}
+	if err == nil && (len(parts) == 0 || len(parts) > maxUpdateParts) {
+		err = fmt.Errorf("安卓包分段过多（%d 段，上限 %d 段）", len(parts), maxUpdateParts)
+	}
+	if err == nil {
+		err = os.Rename(tmp, target)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		s.cfg.Logf("[update] 安卓版加入共享失败（桌面更新共享不受影响）: %v", err)
+		return
+	}
+	newArt := &UpdateArtifact{Version: ver, FileName: name, Size: size, Hash: sum, Parts: parts, Path: target}
+
+	if !waitIdle(30 * time.Second) {
+		_ = os.Remove(target)
+		s.cfg.Logf("[update] 安卓版 v%s 暂未加入共享：更新发布仍在进行", ver)
+		return
+	}
+	s.upd.mu.Lock()
+	local = s.upd.local
+	if local == nil || strings.TrimSpace(local.Version) == "" || s.upd.publishing {
+		s.upd.mu.Unlock()
+		_ = os.Remove(target)
+		return
+	}
+	info := *local
+	info.Android = newArt
+	s.upd.local = &info
+	s.upd.publishing = true
+	s.upd.pubDone = 0
+	s.upd.pubTotal = len(info.Parts) + len(newArt.Parts) + 1
+	s.upd.pubErr = ""
+	s.upd.mu.Unlock()
+
+	if err := s.saveLocalUpdate(&info); err != nil {
+		s.upd.mu.Lock()
+		s.upd.local = local
+		s.upd.publishing = false
+		s.upd.pubErr = err.Error()
+		s.upd.mu.Unlock()
+		_ = os.Remove(target)
+		s.cfg.Logf("[update] 安卓版保存共享元数据失败: %v", err)
+		return
+	}
+	if err := s.publishUpdateNetwork(&info); err != nil {
+		s.upd.mu.Lock()
+		s.upd.publishing = false
+		s.upd.pubErr = err.Error()
+		s.upd.mu.Unlock()
+		s.cfg.Logf("[update] 安卓版 v%s 已登记共享，但发布失败（稍后续期时会重试）: %v", ver, err)
+		return
+	}
+	s.upd.mu.Lock()
+	s.upd.publishing = false
+	s.upd.lastPublished = time.Now().UnixMilli()
+	s.upd.pubErr = ""
+	s.upd.mu.Unlock()
+	s.removeOldSharedAndroid(oldCopy, target)
+	s.cfg.Logf("[update] 已把下载的安卓版 v%s 加入本机共享（%.1f MB，%d 段）", ver, float64(size)/(1<<20), len(parts))
 }
 
 func copyAndHashUpdate(src, tmp string) (string, int64, []UpdatePart, error) {
@@ -809,45 +1114,74 @@ func (s *Service) saveLocalUpdate(info *UpdateLocalInfo) error {
 	return os.Rename(tmp, filepath.Join(dir, "update.json"))
 }
 
-// publishUpdateNetwork 把更新包的各分段、总清单与指针发布到本机存储（通过 Yao 网络直问提供）。
+// publishUpdateNetwork 把更新包（桌面版与可选安卓版）的各分段、总清单与指针发布到本机存储（通过 Yao 网络直问提供）。
 func (s *Service) publishUpdateNetwork(info *UpdateLocalInfo) error {
 	s.updPublishMu.Lock()
 	defer s.updPublishMu.Unlock()
 	owner := s.identity.NodeIDHex()
 	pub := &bridgePublisher{s: s}
 	serve := map[string]updateServeTarget{}
-	register := func(man *chunk.Manifest, countable bool) {
+	register := func(man *chunk.Manifest, version string, countable bool) {
 		// 分块清单本身只是元数据，不单独计入提供流量；只有更新包分块才计费。
-		serve[dht.StoreKey(chunk.FileKey(man.FileID))] = updateServeTarget{Version: info.Version}
-		chunkTarget := updateServeTarget{Version: info.Version, Countable: countable}
+		serve[dht.StoreKey(chunk.FileKey(man.FileID))] = updateServeTarget{Version: version}
+		chunkTarget := updateServeTarget{Version: version, Countable: countable}
 		for _, ch := range man.Chunks {
 			serve[dht.StoreKey(chunk.ChunkKey(ch))] = chunkTarget
 		}
 	}
-	registerPart := func(man *chunk.Manifest) { register(man, true) }
-	registerMeta := func(man *chunk.Manifest) { register(man, false) }
-	f, err := os.Open(info.Path)
-	if err != nil {
-		return fmt.Errorf("打开更新包失败: %w", err)
+	totalParts := len(info.Parts)
+	if info.Android != nil {
+		totalParts += len(info.Android.Parts)
 	}
-	defer f.Close()
-	var offset int64
-	for i, part := range info.Parts {
-		data := make([]byte, part.Size)
-		if _, err := io.ReadFull(io.NewSectionReader(f, offset, part.Size), data); err != nil {
-			return fmt.Errorf("读取第 %d/%d 段失败: %w", i+1, len(info.Parts), err)
+	done := 0
+	publishArtifact := func(path string, parts []UpdatePart, version, namePrefix string) error {
+		if path == "" {
+			return errors.New("缺少安装包文件路径")
 		}
-		offset += part.Size
-		if err := s.publishBlob(pub, owner, part.Hash, fmt.Sprintf("update-part-%d.bin", i), data, manifestTTL, registerPart); err != nil {
-			return fmt.Errorf("发布第 %d/%d 段失败: %w", i+1, len(info.Parts), err)
+		f, err := os.Open(path)
+		if err != nil {
+			return fmt.Errorf("打开安装包失败: %w", err)
 		}
-		s.upd.mu.Lock()
-		s.upd.pubDone = i + 1
-		s.upd.mu.Unlock()
+		defer f.Close()
+		var offset int64
+		for i, part := range parts {
+			data := make([]byte, part.Size)
+			if _, err := io.ReadFull(io.NewSectionReader(f, offset, part.Size), data); err != nil {
+				return fmt.Errorf("读取第 %d/%d 段失败: %w", i+1, len(parts), err)
+			}
+			offset += part.Size
+			name := fmt.Sprintf("%s-%d.bin", namePrefix, i)
+			if err := s.publishBlob(pub, owner, part.Hash, name, data, manifestTTL, func(man *chunk.Manifest) {
+				register(man, version, true)
+			}); err != nil {
+				return fmt.Errorf("发布第 %d/%d 段失败: %w", i+1, len(parts), err)
+			}
+			done++
+			s.upd.mu.Lock()
+			s.upd.pubDone = done
+			s.upd.mu.Unlock()
+		}
+		return nil
+	}
+	if err := publishArtifact(info.Path, info.Parts, info.Version, "update-part"); err != nil {
+		return err
 	}
 	manifest := UpdateManifest{
 		Version: info.Version, Node: owner, FileName: info.FileName, Size: info.Size, Hash: info.Hash,
 		Notes: info.Notes, PublishedAt: info.PublishedAt, Parts: info.Parts,
+	}
+	if info.Android != nil {
+		ap := info.Android.Path
+		if ap == "" {
+			ap = filepath.Join(s.updateDir(), filepath.Base(info.Android.FileName))
+		}
+		if err := publishArtifact(ap, info.Android.Parts, info.Android.Version, "update-android-part"); err != nil {
+			return fmt.Errorf("发布安卓版失败: %w", err)
+		}
+		a := *info.Android
+		a.Path = ""
+		a.Parts = append([]UpdatePart(nil), info.Android.Parts...)
+		manifest.Android = &a
 	}
 	data, err := json.Marshal(manifest)
 	if err != nil {
@@ -855,7 +1189,9 @@ func (s *Service) publishUpdateNetwork(info *UpdateLocalInfo) error {
 	}
 	sum := sha256.Sum256(data)
 	hash := hex.EncodeToString(sum[:])
-	if err := s.publishBlob(pub, owner, hash, "update.json", data, manifestTTL, registerMeta); err != nil {
+	if err := s.publishBlob(pub, owner, hash, "update.json", data, manifestTTL, func(man *chunk.Manifest) {
+		register(man, info.Version, false)
+	}); err != nil {
 		return fmt.Errorf("发布更新清单失败: %w", err)
 	}
 	ptr, _ := json.Marshal(catalogPointer{Node: owner, Hash: hash, Size: int64(len(data)), UpdatedAt: info.PublishedAt})
@@ -866,7 +1202,7 @@ func (s *Service) publishUpdateNetwork(info *UpdateLocalInfo) error {
 	s.updateServeKeys = serve
 	s.updateServeMu.Unlock()
 	s.upd.mu.Lock()
-	s.upd.pubDone = len(info.Parts) + 1
+	s.upd.pubDone = totalParts + 1
 	s.upd.mu.Unlock()
 	return nil
 }
@@ -886,9 +1222,17 @@ func (s *Service) maybeRepublishUpdate() {
 		return
 	}
 	meta := *s.upd.local
+	if s.upd.local.Android != nil {
+		ac := *s.upd.local.Android
+		ac.Parts = append([]UpdatePart(nil), s.upd.local.Android.Parts...)
+		meta.Android = &ac
+	}
 	s.upd.publishing = true
 	s.upd.pubDone = 0
 	s.upd.pubTotal = len(meta.Parts) + 1
+	if meta.Android != nil {
+		s.upd.pubTotal += len(meta.Android.Parts)
+	}
 	s.upd.pubErr = ""
 	s.upd.mu.Unlock()
 	go func() {
@@ -900,7 +1244,11 @@ func (s *Service) maybeRepublishUpdate() {
 		} else {
 			s.upd.lastPublished = time.Now().UnixMilli()
 			s.upd.pubErr = ""
-			s.cfg.Logf("[update] 已续期发布更新包 v%s", meta.Version)
+			if meta.Android != nil {
+				s.cfg.Logf("[update] 已续期发布更新包 v%s（含安卓版 v%s）", meta.Version, meta.Android.Version)
+			} else {
+				s.cfg.Logf("[update] 已续期发布更新包 v%s", meta.Version)
+			}
 		}
 		s.upd.mu.Unlock()
 	}()
@@ -910,6 +1258,35 @@ func (s *Service) maybeRepublishUpdate() {
 
 func validUpdatePart(p UpdatePart) bool {
 	return isHex64(p.Hash) && p.Size > 0 && p.Size <= updatePartBytes
+}
+
+func validUpdateArtifact(a *UpdateArtifact) error {
+	if a == nil {
+		return errors.New("安装包信息为空")
+	}
+	if _, err := normalizeUpdateVersion(a.Version); err != nil {
+		return errors.New("安卓版版本号非法")
+	}
+	if fn := strings.TrimSpace(a.FileName); fn == "" || filepath.Base(fn) != fn || strings.ContainsAny(fn, "\\/") {
+		return errors.New("安卓版文件名非法")
+	}
+	if !isHex64(a.Hash) || a.Size <= 0 || a.Size > maxUpdateBytes {
+		return errors.New("安卓版文件信息非法")
+	}
+	if len(a.Parts) == 0 || len(a.Parts) > maxUpdateParts {
+		return errors.New("安卓版分段数量非法")
+	}
+	var sum int64
+	for _, p := range a.Parts {
+		if !validUpdatePart(p) {
+			return errors.New("安卓版分段信息非法")
+		}
+		sum += p.Size
+	}
+	if sum != a.Size {
+		return errors.New("安卓版分段长度与总大小不符")
+	}
+	return nil
 }
 
 func validUpdateManifest(peerID string, m *UpdateManifest) error {
@@ -937,6 +1314,11 @@ func validUpdateManifest(peerID string, m *UpdateManifest) error {
 	}
 	if sum != m.Size {
 		return errors.New("更新清单分段长度与总大小不符")
+	}
+	if m.Android != nil {
+		if err := validUpdateArtifact(m.Android); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -1112,18 +1494,61 @@ func (s *Service) CheckUpdate() (*UpdateAvailable, error) {
 			PublishedAt: best.PublishedAt, PublisherID: newer[0].peerID, PublisherName: pubName, Peers: peers,
 		}
 	}
+	// 安卓版单独选取所有在线节点清单中版本最新的 APK，与桌面版是否需要更新无关：
+	// 桌面客户端已是最新时，更新页依然可以展示并拉取网络里的最新安卓安装包。
+	var androidBest *UpdateAvailableArtifact
+	var androidCands []found
+	for _, r := range results {
+		if r.err == nil && r.mf != nil && r.mf.Android != nil {
+			if validUpdateArtifact(r.mf.Android) == nil {
+				androidCands = append(androidCands, r)
+			}
+		}
+	}
+	if len(androidCands) > 0 {
+		sort.SliceStable(androidCands, func(i, j int) bool {
+			a, b := androidCands[i].mf.Android, androidCands[j].mf.Android
+			if c := compareVersion(a.Version, b.Version); c != 0 {
+				return c > 0
+			}
+			if androidCands[i].mf.PublishedAt != androidCands[j].mf.PublishedAt {
+				return androidCands[i].mf.PublishedAt > androidCands[j].mf.PublishedAt
+			}
+			return androidCands[i].peerID < androidCands[j].peerID
+		})
+		bestA := androidCands[0].mf.Android
+		peers := []UpdatePeerInfo{{ID: androidCands[0].peerID, Name: androidCands[0].name}}
+		seen := map[string]bool{androidCands[0].peerID: true}
+		for _, r := range androidCands[1:] {
+			if r.mf.Android.Version == bestA.Version && r.mf.Android.Hash == bestA.Hash && !seen[r.peerID] {
+				seen[r.peerID] = true
+				peers = append(peers, UpdatePeerInfo{ID: r.peerID, Name: r.name})
+			}
+		}
+		pubName := androidCands[0].name
+		if pubName == "" {
+			pubName = "节点 " + shortID(androidCands[0].peerID)
+		}
+		a := *bestA
+		a.Parts = append([]UpdatePart(nil), bestA.Parts...)
+		a.Path = ""
+		androidBest = &UpdateAvailableArtifact{
+			UpdateArtifact: a, PublisherID: androidCands[0].peerID, PublisherName: pubName, Peers: peers,
+		}
+	}
 	var checkErr string
 	if len(ids) == 0 {
 		checkErr = "还没有发现在线节点"
-	} else if avail == nil && len(results) == 0 {
+	} else if avail == nil && androidBest == nil && len(results) == 0 {
 		checkErr = "检查更新超时：在线节点暂时没有响应，请稍后再试"
-	} else if avail == nil && len(errs) == len(results) && len(errs) > 0 {
+	} else if avail == nil && androidBest == nil && len(errs) == len(results) && len(errs) > 0 {
 		checkErr = strings.Join(errs, "; ")
 	}
 	s.upd.mu.Lock()
 	s.upd.checking = false
 	s.upd.checkedAt = time.Now().UnixMilli()
 	s.upd.available = avail
+	s.upd.androidAvailable = androidBest
 	s.upd.checkErr = checkErr
 	s.upd.mu.Unlock()
 	if checkErr != "" {
@@ -1158,14 +1583,77 @@ func (s *Service) StartUpdateDownload(version, hash string) error {
 		s.upd.mu.Unlock()
 		return errors.New("没有找到可下载的更新版本，请先检查更新")
 	}
+	job := updateDownloadJob{
+		Kind: "windows", Version: av.Version, Hash: av.Hash, FileName: av.FileName, Size: av.Size,
+		Peers: append([]UpdatePeerInfo(nil), av.Peers...),
+	}
 	s.upd.downloadBusy = true
 	s.upd.task = &UpdateTask{
-		State: "preparing", Version: version, FileName: av.FileName, Hash: av.Hash, Total: av.Size,
-		Peers: av.Peers, StartedAt: time.Now().UnixMilli(), Percent: 0,
+		State: "preparing", Kind: job.Kind, Version: job.Version, FileName: job.FileName, Hash: job.Hash, Total: job.Size,
+		Peers: append([]UpdatePeerInfo(nil), job.Peers...), StartedAt: time.Now().UnixMilli(), Percent: 0,
 	}
 	s.upd.mu.Unlock()
-	go s.runUpdateDownload(*av)
+	go s.runUpdateDownload(job)
 	return nil
+}
+
+// StartAndroidDownload 下载网络中发现的最新安卓安装包；与桌面版更新互不覆盖，但共用一条下载任务。
+func (s *Service) StartAndroidDownload(version, hash string) error {
+	if s == nil {
+		return errors.New("P2P 节点未启用")
+	}
+	version = strings.TrimSpace(version)
+	hash = strings.TrimSpace(hash)
+	if version == "" {
+		return errors.New("缺少安卓版版本")
+	}
+	s.upd.mu.Lock()
+	if s.upd.downloadBusy {
+		s.upd.mu.Unlock()
+		return errors.New("已有更新包正在下载")
+	}
+	var av *UpdateAvailableArtifact
+	if s.upd.androidAvailable != nil && (hash == "" || s.upd.androidAvailable.Hash == hash) && s.upd.androidAvailable.Version == version {
+		cp := *s.upd.androidAvailable
+		cp.Parts = append([]UpdatePart(nil), s.upd.androidAvailable.Parts...)
+		cp.Peers = append([]UpdatePeerInfo(nil), s.upd.androidAvailable.Peers...)
+		av = &cp
+	}
+	if av == nil {
+		s.upd.mu.Unlock()
+		return errors.New("没有找到可下载的安卓版安装包，请先检查更新")
+	}
+	job := updateDownloadJob{
+		Kind: "android", Version: av.Version, Hash: av.Hash, FileName: av.FileName, Size: av.Size,
+		Peers: append([]UpdatePeerInfo(nil), av.Peers...),
+	}
+	s.upd.downloadBusy = true
+	s.upd.task = &UpdateTask{
+		State: "preparing", Kind: job.Kind, Version: job.Version, FileName: job.FileName, Hash: job.Hash, Total: job.Size,
+		Peers: append([]UpdatePeerInfo(nil), job.Peers...), StartedAt: time.Now().UnixMilli(), Percent: 0,
+	}
+	s.upd.mu.Unlock()
+	go s.runUpdateDownload(job)
+	return nil
+}
+
+type updateDownloadJob struct {
+	Kind     string
+	Version  string
+	Hash     string
+	FileName string
+	Size     int64
+	Peers    []UpdatePeerInfo
+}
+
+func updateArtifactForJob(mf *UpdateManifest, kind string) *UpdateArtifact {
+	if mf == nil {
+		return nil
+	}
+	if kind == "android" {
+		return mf.Android
+	}
+	return &UpdateArtifact{Version: mf.Version, FileName: mf.FileName, Size: mf.Size, Hash: mf.Hash, Parts: mf.Parts}
 }
 
 type updateBlock struct {
@@ -1180,8 +1668,12 @@ type updateProvider struct {
 	chunk map[int]*chunk.Manifest // part index → manifest signed by this peer
 }
 
-func (s *Service) runUpdateDownload(av UpdateAvailable) {
+func (s *Service) runUpdateDownload(job updateDownloadJob) {
 	started := time.Now()
+	kindLabel := "更新包"
+	if job.Kind == "android" {
+		kindLabel = "安卓安装包"
+	}
 	finishErr := func(err error) {
 		path := ""
 		var taskCopy *UpdateTask
@@ -1200,43 +1692,47 @@ func (s *Service) runUpdateDownload(av UpdateAvailable) {
 			path = taskCopy.Path
 		}
 		s.recordDownload(UpdateDownloadRecord{
-			Version: av.Version, FileName: av.FileName, Hash: av.Hash, Bytes: 0,
-			DurationMs: time.Since(started).Milliseconds(), Peers: av.Peers, Path: path, Status: "error", Error: err.Error(),
+			Kind: job.Kind, Version: job.Version, FileName: job.FileName, Hash: job.Hash, Bytes: 0,
+			DurationMs: time.Since(started).Milliseconds(), Peers: job.Peers, Path: path, Status: "error", Error: err.Error(),
 		})
-		s.cfg.Logf("[update] 下载更新包 v%s 失败: %v", av.Version, err)
+		s.cfg.Logf("[update] 下载%s v%s 失败: %v", kindLabel, job.Version, err)
 	}
 	// 1) 取并验证更新清单（优先从提供该版本的节点取）。
 	var mf *UpdateManifest
+	var artifact *UpdateArtifact
 	var lastErr error
-	for _, p := range av.Peers {
+	for _, p := range job.Peers {
 		got, err := s.fetchUpdateManifest(p.ID, true)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		if got.Version != av.Version || got.Hash != av.Hash {
-			lastErr = errors.New("节点提供的更新版本与检查结果不符")
+		art := updateArtifactForJob(got, job.Kind)
+		if art == nil || art.Version != job.Version || art.Hash != job.Hash {
+			lastErr = errors.New("节点提供的安装包版本与检查结果不符")
 			continue
 		}
 		mf = got
+		artifact = art
 		break
 	}
-	if mf == nil {
+	if mf == nil || artifact == nil {
 		if lastErr == nil {
 			lastErr = errors.New("没有可用的更新提供节点")
 		}
 		finishErr(fmt.Errorf("获取更新清单失败: %w", lastErr))
 		return
 	}
+	parts := artifact.Parts
 	// 2) 收集每个分段的可用提供节点及其分段清单。
 	providerMap := map[string]*updateProvider{}
-	for _, p := range av.Peers {
+	for _, p := range job.Peers {
 		providerMap[p.ID] = &updateProvider{peer: p, chunk: map[int]*chunk.Manifest{}}
 	}
-	partProviders := make([][]*updateProvider, len(mf.Parts))
-	partManifests := make([]*chunk.Manifest, len(mf.Parts))
-	for i, part := range mf.Parts {
-		for _, p := range av.Peers {
+	partProviders := make([][]*updateProvider, len(parts))
+	partManifests := make([]*chunk.Manifest, len(parts))
+	for i, part := range parts {
+		for _, p := range job.Peers {
 			prov := providerMap[p.ID]
 			man, err := s.fetchUpdatePartManifest(p.ID, part)
 			if err != nil {
@@ -1249,7 +1745,7 @@ func (s *Service) runUpdateDownload(av UpdateAvailable) {
 			}
 		}
 		if len(partProviders[i]) == 0 {
-			finishErr(fmt.Errorf("第 %d/%d 段没有可用节点提供", i+1, len(mf.Parts)))
+			finishErr(fmt.Errorf("第 %d/%d 段没有可用节点提供", i+1, len(parts)))
 			return
 		}
 	}
@@ -1257,14 +1753,14 @@ func (s *Service) runUpdateDownload(av UpdateAvailable) {
 	var blocks []updateBlock
 	var globalOff int64
 	totalBlocks := 0
-	for i, part := range mf.Parts {
+	for i, part := range parts {
 		man := partManifests[i]
 		bs := man.ChunkSize
 		if bs <= 0 {
 			bs = chunk.ChunkSize
 		}
 		if len(man.Chunks) == 0 {
-			finishErr(fmt.Errorf("第 %d/%d 段清单为空", i+1, len(mf.Parts)))
+			finishErr(fmt.Errorf("第 %d/%d 段清单为空", i+1, len(parts)))
 			return
 		}
 		for bi, ch := range man.Chunks {
@@ -1273,7 +1769,7 @@ func (s *Service) runUpdateDownload(av UpdateAvailable) {
 				length = int(part.Size - int64(bi)*int64(bs))
 			}
 			if length <= 0 || length > bs {
-				finishErr(fmt.Errorf("第 %d/%d 段块长度非法", i+1, len(mf.Parts)))
+				finishErr(fmt.Errorf("第 %d/%d 段块长度非法", i+1, len(parts)))
 				return
 			}
 			blocks = append(blocks, updateBlock{partIdx: i, offset: globalOff + int64(bi)*int64(bs), length: length, hash: ch})
@@ -1281,7 +1777,7 @@ func (s *Service) runUpdateDownload(av UpdateAvailable) {
 		globalOff += part.Size
 		totalBlocks += len(man.Chunks)
 	}
-	totalBytes := mf.Size
+	totalBytes := artifact.Size
 	s.upd.mu.Lock()
 	if s.upd.task != nil {
 		s.upd.task.State = "downloading"
@@ -1292,31 +1788,25 @@ func (s *Service) runUpdateDownload(av UpdateAvailable) {
 
 	dir := s.downloadsDir()
 	_ = os.MkdirAll(dir, 0o755)
-	finalName := safePackageName(av.FileName, av.Version)
+	var finalName string
+	if job.Kind == "android" {
+		finalName = safeAndroidPackageName(job.FileName, job.Version)
+	} else {
+		finalName = safePackageName(job.FileName, job.Version)
+	}
 	finalPath := filepath.Join(dir, finalName)
 	tmpPath := finalPath + ".part"
 	metaPath := tmpPath + ".meta"
 	tmpName := filepath.Base(tmpPath)
 	metaName := filepath.Base(metaPath)
-	// 清理旧的已完成包与其他残留，但保留本次可能可续传的 .part/.meta。
-	if entries, err := os.ReadDir(dir); err == nil {
-		for _, e := range entries {
-			if e.IsDir() {
-				continue
-			}
-			name := e.Name()
-			if name == finalName || name == tmpName || name == metaName {
-				continue
-			}
-			_ = os.Remove(filepath.Join(dir, name))
-		}
-	}
-	meta := updateResumeMeta{Version: av.Version, Hash: av.Hash, FileName: finalName, Size: totalBytes}
+	// 清理旧的已完成包与其他残留：只保留本次文件（含可能可续传的 .part/.meta）以及另一平台最新一个完整安装包。
+	cleanupUpdateDownloads(dir, finalName, job.Kind, tmpName, metaName)
+	meta := updateResumeMeta{Version: job.Version, Hash: job.Hash, FileName: finalName, Size: totalBytes}
 	resumed := false
 	var resumedBytes int64
 	var doneBlocks []bool
 	if rm, ok := readUpdateResumeMeta(metaPath); ok &&
-		rm.Version == av.Version && rm.Hash == av.Hash && rm.FileName == finalName && rm.Size == totalBytes {
+		rm.Version == job.Version && rm.Hash == job.Hash && rm.FileName == finalName && rm.Size == totalBytes {
 		if st, err := os.Stat(tmpPath); err == nil && !st.IsDir() && st.Size() == totalBytes {
 			if rf, err := os.OpenFile(tmpPath, os.O_RDWR, 0o755); err == nil {
 				doneBlocks, resumedBytes = verifyUpdatePartial(rf, blocks)
@@ -1390,7 +1880,7 @@ func (s *Service) runUpdateDownload(av UpdateAvailable) {
 		}
 		s.upd.mu.Unlock()
 		s.cfg.Logf("[update] 检测到可续传的更新包 v%s：已校验 %d/%d 块（%.1f%%），从断点继续",
-			av.Version, len(blocks)-len(pending), len(blocks), float64(resumedBytes)*100/float64(totalBytes))
+			job.Version, len(blocks)-len(pending), len(blocks), float64(resumedBytes)*100/float64(totalBytes))
 	}
 
 	// 4) 多个节点并发提供不同块：每个块优先取当前分段的可用节点，失败自动换节点。
@@ -1405,7 +1895,7 @@ func (s *Service) runUpdateDownload(av UpdateAvailable) {
 	// 只有一个提供节点（典型是 1Mbps 的公网种子）时，多路并发 32KB 的 UDP RPC
 	// 响应会形成大突发分片丢包，整块只能等超时重试，实测吞吐反而掉到十几 KB/s。
 	// 单路按块顺序拉取最稳，配合块级超时重试可跑满慢速链路。
-	if len(av.Peers) <= 1 && workers > 1 {
+	if len(job.Peers) <= 1 && workers > 1 {
 		workers = 1
 	}
 	if len(blocksToFetch) < workers {
@@ -1505,10 +1995,10 @@ func (s *Service) runUpdateDownload(av UpdateAvailable) {
 		s.upd.task.Percent = 100
 	}
 	s.upd.mu.Unlock()
-	for i, part := range mf.Parts {
+	for i, part := range parts {
 		buf := make([]byte, part.Size)
 		var off int64
-		for _, mp := range mf.Parts[:i] {
+		for _, mp := range parts[:i] {
 			off += mp.Size
 		}
 		if _, err := f.ReadAt(buf, off); err != nil && err != io.EOF {
@@ -1523,7 +2013,7 @@ func (s *Service) runUpdateDownload(av UpdateAvailable) {
 			_ = f.Close()
 			_ = os.Remove(tmpPath)
 			_ = os.Remove(metaPath)
-			finishErr(fmt.Errorf("第 %d/%d 段哈希校验失败", i+1, len(mf.Parts)))
+			finishErr(fmt.Errorf("第 %d/%d 段哈希校验失败", i+1, len(parts)))
 			return
 		}
 	}
@@ -1542,7 +2032,7 @@ func (s *Service) runUpdateDownload(av UpdateAvailable) {
 		finishErr(fmt.Errorf("计算整包哈希失败: %w", err))
 		return
 	}
-	if hex.EncodeToString(hash.Sum(nil)) != mf.Hash {
+	if hex.EncodeToString(hash.Sum(nil)) != artifact.Hash {
 		_ = f.Close()
 		_ = os.Remove(tmpPath)
 		_ = os.Remove(metaPath)
@@ -1557,37 +2047,87 @@ func (s *Service) runUpdateDownload(av UpdateAvailable) {
 		return
 	}
 	_ = os.Remove(metaPath)
-	// 清理下载目录中的其他旧包，只保留这一个完整更新包。
-	if entries, err := os.ReadDir(dir); err == nil {
-		for _, e := range entries {
-			if !e.IsDir() && e.Name() != finalName {
-				_ = os.Remove(filepath.Join(dir, e.Name()))
-			}
-		}
-	}
+	// 清理下载目录中的其他旧包：每个平台只保留最新一个完整安装包（当前包与另一平台最新包）。
+	cleanupUpdateDownloads(dir, finalName, job.Kind)
 	elapsed := time.Since(started)
 	s.upd.mu.Lock()
 	if s.upd.task != nil {
 		s.upd.task.State = "ready"
+		s.upd.task.Kind = job.Kind
 		s.upd.task.FileName = finalName
-		s.upd.task.Done = mf.Size
+		s.upd.task.Done = artifact.Size
 		s.upd.task.Percent = 100
 		s.upd.task.BlocksDone = totalBlocks
 		s.upd.task.Path = finalPath
 		s.upd.task.FinishedAt = time.Now().UnixMilli()
-		s.upd.task.SpeedBps = speedBps(mf.Size, started)
+		s.upd.task.SpeedBps = speedBps(artifact.Size, started)
 	}
 	s.upd.downloadBusy = false
 	s.upd.mu.Unlock()
-	peerIDs := make([]string, 0, len(av.Peers))
-	for _, p := range av.Peers {
+	peerIDs := make([]string, 0, len(job.Peers))
+	for _, p := range job.Peers {
 		peerIDs = append(peerIDs, p.ID)
 	}
 	s.recordDownload(UpdateDownloadRecord{
-		Version: av.Version, FileName: finalName, Hash: mf.Hash, Bytes: mf.Size,
-		DurationMs: elapsed.Milliseconds(), Peers: av.Peers, PeerIDs: peerIDs, Path: finalPath, Status: "ok",
+		Kind: job.Kind, Version: job.Version, FileName: finalName, Hash: artifact.Hash, Bytes: artifact.Size,
+		DurationMs: elapsed.Milliseconds(), Peers: job.Peers, PeerIDs: peerIDs, Path: finalPath, Status: "ok",
 	})
-	s.cfg.Logf("[update] 已下载更新包 v%s（%.1f MB，%.1fs，%d 个提供节点）到 %s", av.Version, float64(mf.Size)/(1<<20), elapsed.Seconds(), len(av.Peers), finalPath)
+	s.cfg.Logf("[update] 已下载%s v%s（%.1f MB，%.1fs，%d 个提供节点）到 %s", kindLabel, job.Version, float64(artifact.Size)/(1<<20), elapsed.Seconds(), len(job.Peers), finalPath)
+	if job.Kind == "android" {
+		art := *artifact
+		art.Parts = append([]UpdatePart(nil), artifact.Parts...)
+		s.promoteDownloadedAndroid(&art, finalPath)
+	}
+}
+
+// cleanupUpdateDownloads 清理下载目录：保留 keepName（本次下载文件）、extraKeep 以及另一平台最新的一份完整安装包。
+// 这样桌面版安装包和安卓 APK 可以各留最新一份，不会因为下载另一个平台的文件把已有包删掉。
+func cleanupUpdateDownloads(dir, keepName, kind string, extraKeep ...string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	keep := map[string]bool{}
+	if keepName != "" {
+		keep[keepName] = true
+	}
+	for _, n := range extraKeep {
+		if n != "" {
+			keep[n] = true
+		}
+	}
+	oppSuffix := ".apk"
+	if kind == "android" {
+		oppSuffix = ".exe"
+	}
+	newestOpp := ""
+	var newestMod time.Time
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if keep[name] {
+			continue
+		}
+		lower := strings.ToLower(name)
+		if strings.HasSuffix(lower, oppSuffix) && !strings.Contains(lower, ".part") {
+			if info, ierr := e.Info(); ierr == nil && (newestOpp == "" || info.ModTime().After(newestMod)) {
+				newestOpp = name
+				newestMod = info.ModTime()
+			}
+		}
+	}
+	if newestOpp != "" {
+		keep[newestOpp] = true
+	}
+	for _, e := range entries {
+		if e.IsDir() || keep[e.Name()] {
+			continue
+		}
+		// 正在续传的临时文件由调用方通过 extraKeep 显式保留；这里其余都是可删的旧包或残留。
+		_ = os.Remove(filepath.Join(dir, e.Name()))
+	}
 }
 
 func writeUpdateResumeMeta(path string, meta updateResumeMeta) error {
@@ -1713,6 +2253,13 @@ func (s *Service) UpdateStatus() UpdateStatus {
 	if s.upd.local != nil {
 		cp := *s.upd.local
 		cp.Parts = append([]UpdatePart(nil), s.upd.local.Parts...)
+		if s.upd.local.Android != nil {
+			ac := *s.upd.local.Android
+			ac.Parts = append([]UpdatePart(nil), s.upd.local.Android.Parts...)
+			ac.Path = ""
+			cp.Android = &ac
+		}
+		cp.Path = ""
 		st.Local = &cp
 	}
 	st.Publishing = s.upd.publishing
@@ -1726,6 +2273,13 @@ func (s *Service) UpdateStatus() UpdateStatus {
 		cp := *s.upd.available
 		cp.Peers = append([]UpdatePeerInfo(nil), s.upd.available.Peers...)
 		st.Available = &cp
+	}
+	if s.upd.androidAvailable != nil {
+		cp := *s.upd.androidAvailable
+		cp.Parts = append([]UpdatePart(nil), s.upd.androidAvailable.Parts...)
+		cp.Peers = append([]UpdatePeerInfo(nil), s.upd.androidAvailable.Peers...)
+		cp.Path = ""
+		st.AndroidAvailable = &cp
 	}
 	if s.upd.task != nil {
 		cp := *s.upd.task

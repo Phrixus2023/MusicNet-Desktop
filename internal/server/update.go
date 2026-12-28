@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"strings"
 
 	"musicnet/internal/p2p"
 )
@@ -40,12 +41,19 @@ func (s *Server) handleUpdateDownload(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Version string `json:"version"`
 		Hash    string `json:"hash"`
+		Kind    string `json:"kind"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求格式错误: "+err.Error())
 		return
 	}
-	if err := s.d.P2P.StartUpdateDownload(body.Version, body.Hash); err != nil {
+	var err error
+	if strings.EqualFold(strings.TrimSpace(body.Kind), "android") {
+		err = s.d.P2P.StartAndroidDownload(body.Version, body.Hash)
+	} else {
+		err = s.d.P2P.StartUpdateDownload(body.Version, body.Hash)
+	}
+	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}

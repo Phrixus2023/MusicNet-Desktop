@@ -597,5 +597,21 @@ window.I18N_DICTS.es = {
   "主页": "Página principal",
   "YouTube 频道": "Canal de YouTube",
   "演出": "Concierto",
-  "批文": "Aprobación"
+  "批文": "Aprobación",
+  "安卓版共享包": "Paquete Android compartido",
+  "安卓版大小": "Tamaño del paquete Android",
+  "未附带": "No incluido",
+  "节点下载最新安卓版后会自动加入共享，其他节点即可发现并拉取。": "Cuando un nodo descarga la última versión de Android, se une automáticamente al intercambio para que otros nodos puedan descubrirla y descargarla.",
+  "发现安卓版 {v}": "Nueva versión Android {v}",
+  "安装包": "Paquete",
+  "下载安卓版": "Descargar Android",
+  "安卓安装包": "Paquete Android",
+  "桌面安装包": "Paquete de escritorio",
+  "安卓安装包已下载并校验完成，可传到手机安装；不会安装到桌面版。": "El paquete Android se ha descargado y verificado. Transfiérelo al teléfono para instalarlo; no se instalará en la versión de escritorio.",
+  "安卓版": "Android",
+  "桌面版": "Escritorio",
+  "启动后会自动把当前运行的 MusicNet 桌面安装包共享到 Yao 网络；节点下载最新安卓版后也会自动加入共享（每个平台只保留最新版），其他节点即可发现并拉取。": "Al iniciarse, el instalador de MusicNet de escritorio en ejecución se comparte en la red Yao. Cuando un nodo descarga la última versión de Android, también se une automáticamente al intercambio (solo se conserva la última versión por plataforma), de modo que otros nodos puedan descubrir y descargar ambos.",
+  "更新包通过 Yao P2P 分发：桌面版与安卓版各只保留最新一个完整安装包，传输时自动分块，并可同时从多个节点并行拉取。": "Las actualizaciones se distribuyen por Yao P2P: solo se conserva el último paquete completo de escritorio y de Android, se dividen en bloques al transferirse y se pueden descargar en paralelo desde varios nodos.",
+  "安卓安装包已下载并校验完成": "Paquete Android descargado y verificado",
+  "没有可下载的安卓版安装包，请先检查更新": "No hay ningún paquete Android disponible. Busca actualizaciones primero."
 };

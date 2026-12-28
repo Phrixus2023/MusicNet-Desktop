@@ -2047,6 +2047,16 @@
     } else {
       localHtml = `<div class="empty">${T('正在自动共享当前版本…')}</div>`;
     }
+    const localAndroid = local && local.android;
+    let androidLocalHtml = '';
+    if (localAndroid) {
+      androidLocalHtml = `
+        <div class="card-row"><span>${T('安卓版共享包')}</span><span>v${esc(localAndroid.version)} · ${esc(localAndroid.file_name)}</span></div>
+        <div class="card-row"><span>${T('安卓版大小')}</span><span>${fmtBytes(localAndroid.size)} · ${T('{n} 段', { n: (localAndroid.parts || []).length })}</span></div>`;
+    } else if (local) {
+      androidLocalHtml = `<div class="card-row"><span>${T('安卓版共享包')}</span><span>${T('未附带')}</span></div>
+        <p class="hint">${T('节点下载最新安卓版后会自动加入共享，其他节点即可发现并拉取。')}</p>`;
+    }
     let publishProg = '';
     if (st.publishing) {
       const total = Math.max(1, Number(st.publish_total) || 1);
@@ -2058,6 +2068,20 @@
       </div>`;
     } else if (st.publish_error) {
       publishProg = `<p class="hint">${T('共享失败：{err}', { err: esc(st.publish_error) })}</p>`;
+    }
+
+    let androidAvailHtml = '';
+    const avA = st.android_available;
+    if (avA && avA.version) {
+      const peersA = avA.peers || [];
+      const peerRowsA = peersA.map((p) => `<span class="tag">${esc(updPeerLabel(p))}</span>`).join(' ');
+      androidAvailHtml = `<div class="cache-task" style="margin-top:14px">
+        <div class="cache-task-line"><b>${T('发现安卓版 {v}', { v: esc(avA.version) })}</b><span>${fmtBytes(avA.size)}</span></div>
+        <div class="card-row"><span>${T('安装包')}</span><span>${esc(avA.file_name)}</span></div>
+        <div class="card-row"><span>${T('发布节点')}</span><span>${esc(avA.publisher_name || String(avA.publisher_id || '').slice(0, 8))}</span></div>
+        <div class="card-row"><span>${T('可提供节点')}</span><span>${peerRowsA || '—'}</span></div>
+        <div style="margin-top:12px"><button class="btn" data-act="upd-download" data-kind="android">${T('下载安卓版')}（${fmtBytes(avA.size)}）</button></div>
+      </div>`;
     }
 
     let checkHtml = '';
@@ -2074,7 +2098,7 @@
         <div class="card-row"><span>${T('可提供节点')}</span><span>${peerRows || '—'}</span></div>
         ${av.notes ? `<div class="card-row"><span>${T('更新说明')}</span><span>${esc(av.notes)}</span></div>` : ''}
       </div>
-      <div style="margin-top:12px"><button class="btn primary" data-act="upd-download">${T('下载更新包')}（${fmtBytes(av.size)}）</button></div>`;
+      <div style="margin-top:12px"><button class="btn primary" data-act="upd-download">${T('下载更新包')}（${fmtBytes(av.size)}）</button></div>${androidAvailHtml}`;
     } else if (st.checked_at && st.check_error) {
       checkHtml = `<div class="hint">${esc(st.check_error)}</div>`;
     } else if (st.checked_at) {
@@ -2083,6 +2107,13 @@
       checkHtml = `<p class="hint">${T('查询在线节点发布的更新包，发现更高版本时可从多个节点并行拉取。')}</p>`;
     }
 
+    if (!st.checking && !st.available && androidAvailHtml) {
+      // 桌面版已是最新时也要展示网络里的最新安卓版安装包。
+      androidAvailHtml = androidAvailHtml.replace('class="cache-task" style="margin-top:14px"', 'class="cache-task" style="margin-top:4px"');
+    }
+    if (st.checking) checkHtml += '';
+    else if (androidAvailHtml && !checkHtml.includes('data-kind="android"')) checkHtml += androidAvailHtml;
+
     let taskHtml = '';
     const task = st.task;
     if (task) {
@@ -2090,15 +2121,19 @@
       const pct = Math.max(0, Math.min(100, Number(task.percent) || 0));
       const speed = task.speed_bps ? ` · ${fmtBytes(task.speed_bps)}/s` : '';
       const peers = task.peers || [];
+      const isAndroidTask = task.kind === 'android';
+      const taskKindLabel = isAndroidTask ? T('安卓安装包') : T('桌面安装包');
       taskHtml = `<section class="card">
-        <h3>${T('下载任务')} <span class="muted">${esc(stateLabel)}${task.version ? ' · v' + esc(task.version) : ''}</span></h3>
+        <h3>${T('下载任务')} <span class="muted">${taskKindLabel} · ${esc(stateLabel)}${task.version ? ' · v' + esc(task.version) : ''}</span></h3>
         <div class="cache-task">
           <div class="cache-task-line"><span>${task.file_name ? esc(task.file_name) : T('更新包')}</span><span>${fmtBytes(task.done)} / ${fmtBytes(task.total)} · ${pct.toFixed(1)}%${speed}</span></div>
           <div class="cache-bar"><i style="width:${pct}%"></i></div>
           <div class="cache-task-line"><span>${T('分块 {done}/{total}', { done: Number(task.blocks_done) || 0, total: Number(task.blocks_total) || 0 })}</span><span>${T('并行节点 {n}', { n: peers.length })}</span></div>
         </div>
         ${task.state === 'error' ? `<p class="hint">${T('下载失败：{err}', { err: esc(task.error || '') })}</p>` : ''}
-        ${task.state === 'ready' && task.path ? `<div class="card-row"><span>${T('已保存到')}</span><span class="kv-mono">${esc(task.path)}</span></div><div style="margin-top:12px"><button class="btn primary" data-act="upd-install">${T('安装并重启')}</button></div><p class="hint">${T('点击安装后播放器会自动关闭，替换为新版本并重新启动。')}</p>` : ''}
+        ${task.state === 'ready' && task.path ? `${isAndroidTask
+          ? `<div class="card-row"><span>${T('已保存到')}</span><span class="kv-mono">${esc(task.path)}</span></div><p class="hint">${T('安卓安装包已下载并校验完成，可传到手机安装；不会安装到桌面版。')}</p>`
+          : `<div class="card-row"><span>${T('已保存到')}</span><span class="kv-mono">${esc(task.path)}</span></div><div style="margin-top:12px"><button class="btn primary" data-act="upd-install">${T('安装并重启')}</button></div><p class="hint">${T('点击安装后播放器会自动关闭，替换为新版本并重新启动。')}</p>`}` : ''}
       </section>`;
     }
 
@@ -2108,9 +2143,10 @@
           const ok = r.status === 'ok';
           const peers = (r.peers && r.peers.length ? r.peers.map(updPeerLabel).join('、') : '') || T('其他节点');
           const meta = `${esc(fmtWhen(r.at))} · ${fmtBytes(r.bytes)} · ${T('{s} 秒', { s: (Math.max(0, Number(r.duration_ms) || 0) / 1000).toFixed(1) })} · ${esc(peers)}`;
+          const kindTag = r.kind === 'android' ? T('安卓版') : T('桌面版');
           return `<div class="contrib-row">
             <div class="contrib-main">
-              <div class="contrib-title">v${esc(r.version)} <span class="tag">${ok ? T('成功') : T('失败')}</span></div>
+              <div class="contrib-title">${kindTag} v${esc(r.version)} <span class="tag">${ok ? T('成功') : T('失败')}</span></div>
               <div class="contrib-meta">${meta}</div>
               <div class="contrib-meta kv-mono">${esc(ok ? (r.path || '') : (r.error || ''))}</div>
             </div>
@@ -2138,8 +2174,9 @@
           <h3>${T('当前版本')} <span class="muted">v${esc(curVer)}</span></h3>
           <div class="card-row"><span>${T('本地共享更新包')}</span><span>${local ? 'v' + esc(local.version) : T('无')}</span></div>
           ${localHtml}
+          ${androidLocalHtml}
           ${publishProg}
-          <p class="hint">${T('启动后会自动把当前运行的 MusicNet 程序作为更新包共享到 Yao 网络；发布新版本只需构建并运行新版本，同网络的其他节点即可发现并拉取。')}</p>
+          <p class="hint">${T('启动后会自动把当前运行的 MusicNet 桌面安装包共享到 Yao 网络；节点下载最新安卓版后也会自动加入共享（每个平台只保留最新版），其他节点即可发现并拉取。')}</p>
         </section>
         <section class="card">
           <h3>${T('检查更新')}</h3>
@@ -2161,7 +2198,7 @@
     return `
       <div class="view-head">
         <h1 class="view-title">${T('更新')}</h1>
-        <div class="view-sub">${T('更新包通过 Yao P2P 分发：磁盘上只保留一个完整更新包，传输时自动分块，并可同时从多个节点并行拉取。')}</div>
+        <div class="view-sub">${T('更新包通过 Yao P2P 分发：桌面版与安卓版各只保留最新一个完整安装包，传输时自动分块，并可同时从多个节点并行拉取。')}</div>
       </div>
       <div class="view-body">${body}</div>`;
   }
@@ -4987,7 +5024,7 @@
         const st = S.upd.status || {};
         const ts = st.task ? st.task.state : null;
         if (lastTask && ts && ts !== lastTask) {
-          if (ts === 'ready') toast(T('更新包已下载并校验完成'));
+          if (ts === 'ready') toast((st.task && st.task.kind === 'android') ? T('安卓安装包已下载并校验完成') : T('更新包已下载并校验完成'));
           else if (ts === 'error') toast(T('下载失败：{err}', { err: (st.task && st.task.error) || '' }));
         }
         if (lastPublishing === true && st.publishing === false) {
@@ -5452,11 +5489,17 @@
         break;
       }
       case 'upd-download': {
-        const av = S.upd.status && S.upd.status.available;
-        if (!av) { toast(T('没有可下载的更新版本，请先检查更新')); break; }
+        const kind = el.dataset.kind === 'android' ? 'android' : 'windows';
+        const av = kind === 'android'
+          ? (S.upd.status && S.upd.status.android_available)
+          : (S.upd.status && S.upd.status.available);
+        if (!av) {
+          toast(kind === 'android' ? T('没有可下载的安卓版安装包，请先检查更新') : T('没有可下载的更新版本，请先检查更新'));
+          break;
+        }
         el.disabled = true;
         try {
-          const r = await api('POST', '/api/update/download', { version: av.version, hash: av.hash });
+          const r = await api('POST', '/api/update/download', { version: av.version, hash: av.hash, kind });
           if (r && r.status) S.upd.status = r.status;
           if (S.view === 'update') patchUpdateView();
           pollUpdate();

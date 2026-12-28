@@ -45,7 +45,7 @@
 | 节点发现 | 同一局域网 mDNS 自动发现（与 yaod / yaoapp 共用 `_yao._udp.local`）；跨网络默认使用内置公网发现服务器（轻量 HTTP 登记 + STUN 公网 UDP 映射 + 定时拉取在线节点），也可改填自建服务器，并保留粘贴对方见面卡（`YAO1:...`）手动添加；取歌时同局域网在线节点优先于公网节点 |
 | 多语言与关于 | 支持简体中文 / English / 日本語 / 한국어 / Русский / Español；侧栏「关于」页展示版本号、运行平台、Go / SQLite 版本与技术栈，版本信息里的 `docs/HELP.md` 与 `docs/RELEASE_NOTES.md` 可直接点击打开内置使用帮助和版本更新日志弹窗，页面下方附有版权声明（尊重著作权、支持正版音乐） |
 | 界面风格 | 侧栏底部「界面风格」可在「经典深色」「透明玻璃」与「云白亮色」之间切换并自动记住选择：透明玻璃借鉴开源项目 fursonek/smooth 的玻璃岛设计，提供多团柔光色晕沿不规则闭合路径流动、叠加静止细颗粒噪波、亮色占比更高的流体噪波氛围背景（以蓝紫彩色搭配淡粉、淡薄荷与暖白，避免过于艳俗），首尾无缝循环，半透明毛玻璃侧栏 / 主内容 / 胶囊播放器、卡片与按钮的悬停抬升和按压回弹、点击涟漪，以及随播放状态律动的音波指示；云白亮色采用浅蓝雾面背景、白色磨砂岛式面板、深靛蓝选中态与主按钮、顶部边缘进度条和统一 24px 圆角；系统开启「减少动态效果」时自动降低动效 |
-| 更新 | 新版本运行后自动把当前可执行文件作为单个更新包共享到 Yao 网络；可在「更新」页检测各在线节点发布的更新包，并从多个节点并行分块拉取、校验后合并；支持断点续传（保留 `.part` 与断点元数据，重试时逐块校验后只补缺失块）；也可配置 GitHub Releases 作为外部检测源 |
+| 更新 | 新版本运行后自动把当前桌面安装包共享到 Yao 网络；节点下载最新安卓版并校验完成后会将其自动加入本机共享（不扫描数据目录），桌面版与安卓版各只保留最新一份；可在「更新」页检测各在线节点发布的最新桌面版/安卓版安装包，并从多个节点并行分块拉取、校验后合并；支持断点续传（保留 `.part` 与断点元数据，重试时逐块校验后只补缺失块）；安卓 APK 下载后仅保存到本地供传到手机安装，不会安装到桌面版 |
 
 ## 快速开始
 
@@ -97,7 +97,7 @@ musicnet-linux-amd64 -seed -seed-relay -headless -no-mdns \
   -name musicnet-seed
 ```
 
-`-seed-relay` 会让同一进程启动 Yao 中继节点并复用 STUN 的 UDP 端口（默认 `3478`），发现接口会下发中继地址与节点 ID；客户端跨 NAT 打洞/直连失败时自动回退中继。种子节点同时会以普通 MusicNet 节点登记到发现服务（固定公网地址写入见面卡），并把 `/var/lib/musicnet/updates/publish/` 下当前版本的 Setup 安装包自动共享到网络，作为兜底更新源。不加 `-seed-relay` 且加 `-no-p2p` 时，种子进程只提供发现与 STUN。
+`-seed-relay` 会让同一进程启动 Yao 中继节点并复用 STUN 的 UDP 端口（默认 `3478`），发现接口会下发中继地址与节点 ID；客户端跨 NAT 打洞/直连失败时自动回退中继。种子节点同时会以普通 MusicNet 节点登记到发现服务（固定公网地址写入见面卡），并把当前版本的 Setup 安装包共享到网络作为兜底更新源；如需由种子节点直接提供最新安卓版，可用环境变量 `MUSICNET_UPDATE_ANDROID=/path/to/MusicNet-Android-vX.apk` 显式指定（不扫描数据目录），客户端下载该安卓版后也会自动加入共享；每个平台只保留最新版。不加 `-seed-relay` 且加 `-no-p2p` 时，种子进程只提供发现与 STUN。
 
 `cmd/musicnet-discovery` 仍保留为零依赖独立服务器：只保存节点签名见面卡与在线状态（默认 3 分钟过期），同时在同一进程提供 STUN UDP 监听，不保存音乐、不转发音频。
 
@@ -144,7 +144,7 @@ go mod tidy
 
 # 桌面版（Go 本地服务 + 系统浏览器/PWA，Windows GUI 子系统）
 $env:CGO_ENABLED = "0"
-go build -tags "desktop,production" -trimpath -ldflags "-H windowsgui -s -w -X main.version=0.1.93" -o musicnet.exe .
+go build -tags "desktop,production" -trimpath -ldflags "-H windowsgui -s -w -X main.version=0.1.94" -o musicnet.exe .
 
 # headless 版（浏览器访问 / 自动化测试）
 go build -o musicnet-cli.exe .
@@ -158,7 +158,7 @@ go build -trimpath -ldflags "-s -w" -o musicnet-discovery.exe .\cmd\musicnet-dis
 发行安装包使用 NSIS 制作（`installer/musicnet.nsi`），按当前用户安装到 `%LOCALAPPDATA%\Programs\MusicNet`，无需管理员权限，也不需要安装 WebView2 Runtime；安装包只包含 Go 核心 exe 与文档，离线即可完成安装。安装成功后创建开始菜单 / 桌面快捷方式与卸载项；首次启动会以独立应用窗口打开播放器，并可一键安装 PWA 独立窗口。
 
 ```powershell
-# 先按上面的发行参数构建到 release\MusicNet-Desktop-v0.1.93-windows-amd64\musicnet.exe
+# 先按上面的发行参数构建到 release\MusicNet-Desktop-v0.1.94-windows-amd64\musicnet.exe
 makensis installer\musicnet.nsi
 ```
 

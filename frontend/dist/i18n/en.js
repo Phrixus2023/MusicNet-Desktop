@@ -597,5 +597,21 @@ window.I18N_DICTS.en = {
   "主页": "Homepage",
   "YouTube 频道": "YouTube channel",
   "演出": "Concert",
-  "批文": "Approval"
+  "批文": "Approval",
+  "安卓版共享包": "Shared Android package",
+  "安卓版大小": "Android package size",
+  "未附带": "Not included",
+  "节点下载最新安卓版后会自动加入共享，其他节点即可发现并拉取。": "Once a node downloads the latest Android build, it automatically joins sharing so other nodes can discover and download it.",
+  "发现安卓版 {v}": "Android version {v} available",
+  "安装包": "Package",
+  "下载安卓版": "Download Android",
+  "安卓安装包": "Android package",
+  "桌面安装包": "Desktop package",
+  "安卓安装包已下载并校验完成，可传到手机安装；不会安装到桌面版。": "The Android package has been downloaded and verified. Transfer it to your phone to install; it will not be installed on the desktop version.",
+  "安卓版": "Android",
+  "桌面版": "Desktop",
+  "启动后会自动把当前运行的 MusicNet 桌面安装包共享到 Yao 网络；节点下载最新安卓版后也会自动加入共享（每个平台只保留最新版），其他节点即可发现并拉取。": "On startup, the running MusicNet desktop installer is shared on the Yao network. When a node downloads the latest Android build, it also joins sharing automatically (only the latest version per platform is kept), so other nodes can discover and download both.",
+  "更新包通过 Yao P2P 分发：桌面版与安卓版各只保留最新一个完整安装包，传输时自动分块，并可同时从多个节点并行拉取。": "Updates are distributed over Yao P2P: only the latest complete desktop and Android packages are kept on disk, split into chunks during transfer, and can be downloaded in parallel from multiple nodes.",
+  "安卓安装包已下载并校验完成": "Android package downloaded and verified",
+  "没有可下载的安卓版安装包，请先检查更新": "No Android package available to download. Check for updates first."
 };
