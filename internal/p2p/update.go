@@ -191,7 +191,7 @@ type UpdateStatus struct {
 	CheckedAt        int64                    `json:"checked_at,omitempty"`
 	CheckError       string                   `json:"check_error,omitempty"`
 	Available        *UpdateAvailable         `json:"available,omitempty"`
-	AndroidAvailable *UpdateAvailableArtifact `json:"android_available,omitempty"`
+	AndroidAvailable *UpdateAvailableArtifact `json:"-"`
 	Task             *UpdateTask              `json:"task,omitempty"`
 	Downloads        []UpdateDownloadRecord   `json:"downloads"`
 	Serves           []UpdateServeRecord      `json:"serves"`
@@ -213,6 +213,7 @@ type updateState struct {
 	pubErr           string
 	lastPublished    int64
 	checking         bool
+	androidSyncing   bool
 	checkedAt        int64
 	checkErr         string
 	available        *UpdateAvailable
@@ -220,6 +221,13 @@ type updateState struct {
 	task             *UpdateTask
 	downloadBusy     bool
 	installPending   bool
+}
+
+type updateManifestResult struct {
+	peerID string
+	name   string
+	mf     *UpdateManifest
+	err    error
 }
 
 type updateHistoryFile struct {
@@ -677,6 +685,8 @@ func (s *Service) autoCheckUpdate() {
 	if checking {
 		return
 	}
+	// 安卓共享包由后台静默同步，不参与桌面版的“检查更新”。
+	go s.syncSharedAndroidPackage()
 	// 后台查询失败时保留之前已发现的更新，避免网络瞬断让侧边栏提示闪烁消失；
 	// 如果能正常完成查询且没有更高版本，CheckUpdate 会把 available 清空。
 	if _, err := s.CheckUpdate(); err != nil && (prev != nil || prevAndroid != nil) {
@@ -1405,12 +1415,7 @@ func (s *Service) CheckUpdate() (*UpdateAvailable, error) {
 	}
 	s.mu.Unlock()
 
-	type found struct {
-		peerID string
-		name   string
-		mf     *UpdateManifest
-		err    error
-	}
+	type found = updateManifestResult
 	resultsCh := make(chan found, len(ids))
 	for _, id := range ids {
 		id := id
@@ -1494,68 +1499,24 @@ func (s *Service) CheckUpdate() (*UpdateAvailable, error) {
 			PublishedAt: best.PublishedAt, PublisherID: newer[0].peerID, PublisherName: pubName, Peers: peers,
 		}
 	}
-	// 安卓版单独选取所有在线节点清单中版本最新的 APK，与桌面版是否需要更新无关：
-	// 桌面客户端已是最新时，更新页依然可以展示并拉取网络里的最新安卓安装包。
-	var androidBest *UpdateAvailableArtifact
-	var androidCands []found
-	for _, r := range results {
-		if r.err == nil && r.mf != nil && r.mf.Android != nil {
-			if validUpdateArtifact(r.mf.Android) == nil {
-				androidCands = append(androidCands, r)
-			}
-		}
-	}
-	if len(androidCands) > 0 {
-		sort.SliceStable(androidCands, func(i, j int) bool {
-			a, b := androidCands[i].mf.Android, androidCands[j].mf.Android
-			if c := compareVersion(a.Version, b.Version); c != 0 {
-				return c > 0
-			}
-			if androidCands[i].mf.PublishedAt != androidCands[j].mf.PublishedAt {
-				return androidCands[i].mf.PublishedAt > androidCands[j].mf.PublishedAt
-			}
-			return androidCands[i].peerID < androidCands[j].peerID
-		})
-		bestA := androidCands[0].mf.Android
-		peers := []UpdatePeerInfo{{ID: androidCands[0].peerID, Name: androidCands[0].name}}
-		seen := map[string]bool{androidCands[0].peerID: true}
-		for _, r := range androidCands[1:] {
-			if r.mf.Android.Version == bestA.Version && r.mf.Android.Hash == bestA.Hash && !seen[r.peerID] {
-				seen[r.peerID] = true
-				peers = append(peers, UpdatePeerInfo{ID: r.peerID, Name: r.name})
-			}
-		}
-		pubName := androidCands[0].name
-		if pubName == "" {
-			pubName = "节点 " + shortID(androidCands[0].peerID)
-		}
-		a := *bestA
-		a.Parts = append([]UpdatePart(nil), bestA.Parts...)
-		a.Path = ""
-		androidBest = &UpdateAvailableArtifact{
-			UpdateArtifact: a, PublisherID: androidCands[0].peerID, PublisherName: pubName, Peers: peers,
-		}
-	}
+	// 这里只检查桌面版；安卓共享包由后台 syncSharedAndroidPackage 静默处理，不影响更新页结果。
 	var checkErr string
 	if len(ids) == 0 {
 		checkErr = "还没有发现在线节点"
-	} else if avail == nil && androidBest == nil && len(results) == 0 {
+	} else if avail == nil && len(results) == 0 {
 		checkErr = "检查更新超时：在线节点暂时没有响应，请稍后再试"
-	} else if avail == nil && androidBest == nil && len(errs) == len(results) && len(errs) > 0 {
+	} else if avail == nil && len(errs) == len(results) && len(errs) > 0 {
 		checkErr = strings.Join(errs, "; ")
 	}
 	s.upd.mu.Lock()
 	s.upd.checking = false
 	s.upd.checkedAt = time.Now().UnixMilli()
 	s.upd.available = avail
-	s.upd.androidAvailable = androidBest
 	s.upd.checkErr = checkErr
 	s.upd.mu.Unlock()
 	if checkErr != "" {
 		return nil, errors.New(checkErr)
 	}
-	// 安卓版共享包不需要用户确认：发现比本机更新的版本就自动后台下载，完成后自动加入共享。
-	s.maybeAutoDownloadAndroid()
 	return avail, nil
 }
 
@@ -1637,6 +1598,102 @@ func (s *Service) maybeAutoDownloadAndroid() {
 		return
 	}
 	s.cfg.Logf("[update] 发现最新安卓版 v%s，已在后台自动下载并准备更新共享包（无需确认）", ver)
+}
+
+// syncSharedAndroidPackage 在后台静默发现网络里最新的安卓共享包，并自动下载更新本机共享。
+// 它不参与桌面版检查更新，也不向更新页暴露安卓可用状态或进度。
+func (s *Service) syncSharedAndroidPackage() {
+	if s == nil {
+		return
+	}
+	s.upd.mu.Lock()
+	if s.upd.androidSyncing || s.upd.downloadBusy {
+		s.upd.mu.Unlock()
+		return
+	}
+	s.upd.androidSyncing = true
+	s.upd.mu.Unlock()
+	defer func() {
+		s.upd.mu.Lock()
+		s.upd.androidSyncing = false
+		s.upd.mu.Unlock()
+	}()
+
+	s.mu.Lock()
+	ids := make([]string, 0, len(s.peers))
+	for id, p := range s.peers {
+		if p.card != nil {
+			ids = append(ids, id)
+		}
+	}
+	s.mu.Unlock()
+	if len(ids) == 0 {
+		return
+	}
+	resultsCh := make(chan updateManifestResult, len(ids))
+	for _, id := range ids {
+		id := id
+		go func() {
+			r := updateManifestResult{peerID: id, name: s.peerDisplayName(id)}
+			r.mf, r.err = s.fetchUpdateManifest(id, true)
+			resultsCh <- r
+		}()
+	}
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	results := make([]updateManifestResult, 0, len(ids))
+	pending := len(ids)
+	for pending > 0 {
+		select {
+		case r := <-resultsCh:
+			results = append(results, r)
+			pending--
+		case <-timer.C:
+			pending = 0
+		}
+	}
+	var androidCands []updateManifestResult
+	for _, r := range results {
+		if r.err == nil && r.mf != nil && r.mf.Android != nil && validUpdateArtifact(r.mf.Android) == nil {
+			androidCands = append(androidCands, r)
+		}
+	}
+	var androidBest *UpdateAvailableArtifact
+	if len(androidCands) > 0 {
+		sort.SliceStable(androidCands, func(i, j int) bool {
+			a, b := androidCands[i].mf.Android, androidCands[j].mf.Android
+			if c := compareVersion(a.Version, b.Version); c != 0 {
+				return c > 0
+			}
+			if androidCands[i].mf.PublishedAt != androidCands[j].mf.PublishedAt {
+				return androidCands[i].mf.PublishedAt > androidCands[j].mf.PublishedAt
+			}
+			return androidCands[i].peerID < androidCands[j].peerID
+		})
+		bestA := androidCands[0].mf.Android
+		peers := []UpdatePeerInfo{{ID: androidCands[0].peerID, Name: androidCands[0].name}}
+		seen := map[string]bool{androidCands[0].peerID: true}
+		for _, r := range androidCands[1:] {
+			if r.mf.Android.Version == bestA.Version && r.mf.Android.Hash == bestA.Hash && !seen[r.peerID] {
+				seen[r.peerID] = true
+				peers = append(peers, UpdatePeerInfo{ID: r.peerID, Name: r.name})
+			}
+		}
+		pubName := androidCands[0].name
+		if pubName == "" {
+			pubName = "节点 " + shortID(androidCands[0].peerID)
+		}
+		a := *bestA
+		a.Parts = append([]UpdatePart(nil), bestA.Parts...)
+		a.Path = ""
+		androidBest = &UpdateAvailableArtifact{
+			UpdateArtifact: a, PublisherID: androidCands[0].peerID, PublisherName: pubName, Peers: peers,
+		}
+	}
+	s.upd.mu.Lock()
+	s.upd.androidAvailable = androidBest
+	s.upd.mu.Unlock()
+	s.maybeAutoDownloadAndroid()
 }
 
 // StartAndroidDownload 下载网络中发现的最新安卓安装包；与桌面版更新互不覆盖，但共用一条下载任务。
@@ -2120,8 +2177,8 @@ func (s *Service) runUpdateDownload(job updateDownloadJob) {
 		art.Parts = append([]UpdatePart(nil), artifact.Parts...)
 		s.promoteDownloadedAndroid(&art, finalPath)
 	} else {
-		// 桌面版更新下载期间若发现了新版安卓共享包，等当前任务结束后继续自动处理。
-		s.maybeAutoDownloadAndroid()
+		// 桌面版更新下载期间若发现了新版安卓共享包，等当前任务结束后继续后台静默处理。
+		go s.syncSharedAndroidPackage()
 	}
 }
 

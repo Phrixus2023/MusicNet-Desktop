@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -262,6 +263,19 @@ func TestUpdateShareIncludesLatestAndroidEndToEnd(t *testing.T) {
 		t.Fatalf("desktop is current, available = %+v, want nil", av)
 	}
 	st := svcB.UpdateStatus()
+	if st.AndroidAvailable != nil {
+		t.Fatalf("desktop check update should not expose android availability: %+v", st.AndroidAvailable)
+	}
+	rawStatus, err := json.Marshal(st)
+	if err != nil {
+		t.Fatalf("marshal update status: %v", err)
+	}
+	if strings.Contains(string(rawStatus), "android_available") || strings.Contains(string(rawStatus), "安卓版") {
+		t.Fatalf("desktop update status json should not expose android: %s", rawStatus)
+	}
+	// 安卓共享包由后台静默同步：不影响桌面版检查结果，也不需要用户确认。
+	svcB.syncSharedAndroidPackage()
+	st = svcB.UpdateStatus()
 	if st.AndroidAvailable == nil || st.AndroidAvailable.Version != "0.1.97" {
 		t.Fatalf("android available missing: %+v", st.AndroidAvailable)
 	}
@@ -269,7 +283,7 @@ func TestUpdateShareIncludesLatestAndroidEndToEnd(t *testing.T) {
 	if st.AndroidAvailable.Hash != hex.EncodeToString(sum[:]) || st.AndroidAvailable.Size != int64(len(apkData)) {
 		t.Fatalf("android artifact mismatch: %+v", st.AndroidAvailable)
 	}
-	// CheckUpdate 发现更新安卓版后应自动后台下载，无需用户确认或显式点击下载。
+	// 后台同步发现更新安卓版后应自动下载，无需用户确认或显式点击下载。
 	deadline := time.Now().Add(20 * time.Second)
 	var task *UpdateTask
 	for time.Now().Before(deadline) {
@@ -319,11 +333,9 @@ func TestUpdateShareIncludesLatestAndroidEndToEnd(t *testing.T) {
 	if string(sharedData) != string(apkData) {
 		t.Fatalf("shared apk content mismatch: %q", sharedData)
 	}
-	// 已共享同版本同哈希后，再次检查不应重复下载安卓包。
+	// 已共享同版本同哈希后，再次后台同步不应重复下载安卓包。
 	downloadsBefore := len(st.Downloads)
-	if _, err := svcB.CheckUpdate(); err != nil {
-		t.Fatalf("second check update: %v", err)
-	}
+	svcB.syncSharedAndroidPackage()
 	time.Sleep(200 * time.Millisecond)
 	st = svcB.UpdateStatus()
 	if len(st.Downloads) != downloadsBefore {

@@ -2053,9 +2053,6 @@
       androidLocalHtml = `
         <div class="card-row"><span>${T('安卓版共享包')}</span><span>v${esc(localAndroid.version)} · ${esc(localAndroid.file_name)}</span></div>
         <div class="card-row"><span>${T('安卓版大小')}</span><span>${fmtBytes(localAndroid.size)} · ${T('{n} 段', { n: (localAndroid.parts || []).length })}</span></div>`;
-    } else if (local) {
-      androidLocalHtml = `<div class="card-row"><span>${T('安卓版共享包')}</span><span>${T('未附带')}</span></div>
-        <p class="hint">${T('节点下载最新安卓版后会自动加入共享，其他节点即可发现并拉取。')}</p>`;
     }
     let publishProg = '';
     if (st.publishing) {
@@ -2068,22 +2065,6 @@
       </div>`;
     } else if (st.publish_error) {
       publishProg = `<p class="hint">${T('共享失败：{err}', { err: esc(st.publish_error) })}</p>`;
-    }
-
-    let androidAvailHtml = '';
-    const avA = st.android_available;
-    if (avA && avA.version) {
-      const peersA = avA.peers || [];
-      const peerRowsA = peersA.map((p) => `<span class="tag">${esc(updPeerLabel(p))}</span>`).join(' ');
-      const localA = local && local.android;
-      const hasLocalA = !!(localA && localA.version === avA.version && (!localA.hash || !avA.hash || localA.hash === avA.hash));
-      androidAvailHtml = `<div class="cache-task" style="margin-top:14px">
-        <div class="cache-task-line"><b>${hasLocalA ? T('安卓版已是最新 {v}', { v: esc(avA.version) }) : T('发现安卓版 {v}', { v: esc(avA.version) })}</b><span>${fmtBytes(avA.size)}</span></div>
-        <div class="card-row"><span>${T('安装包')}</span><span>${esc(avA.file_name)}</span></div>
-        <div class="card-row"><span>${T('发布节点')}</span><span>${esc(avA.publisher_name || String(avA.publisher_id || '').slice(0, 8))}</span></div>
-        <div class="card-row"><span>${T('可提供节点')}</span><span>${peerRowsA || '—'}</span></div>
-        <p class="hint">${hasLocalA ? T('本机已共享最新安卓版，无需再次下载。') : T('发现最新安卓版后会自动在后台下载并更新共享包，无需确认。')}</p>
-      </div>`;
     }
 
     let checkHtml = '';
@@ -2100,7 +2081,7 @@
         <div class="card-row"><span>${T('可提供节点')}</span><span>${peerRows || '—'}</span></div>
         ${av.notes ? `<div class="card-row"><span>${T('更新说明')}</span><span>${esc(av.notes)}</span></div>` : ''}
       </div>
-      <div style="margin-top:12px"><button class="btn primary" data-act="upd-download">${T('下载更新包')}（${fmtBytes(av.size)}）</button></div>${androidAvailHtml}`;
+      <div style="margin-top:12px"><button class="btn primary" data-act="upd-download">${T('下载更新包')}（${fmtBytes(av.size)}）</button></div>`;
     } else if (st.checked_at && st.check_error) {
       checkHtml = `<div class="hint">${esc(st.check_error)}</div>`;
     } else if (st.checked_at) {
@@ -2109,16 +2090,9 @@
       checkHtml = `<p class="hint">${T('查询在线节点发布的更新包，发现更高版本时可从多个节点并行拉取。')}</p>`;
     }
 
-    if (!st.checking && !st.available && androidAvailHtml) {
-      // 桌面版已是最新时也要展示网络里的最新安卓版安装包。
-      androidAvailHtml = androidAvailHtml.replace('class="cache-task" style="margin-top:14px"', 'class="cache-task" style="margin-top:4px"');
-    }
-    if (st.checking) checkHtml += '';
-    else if (androidAvailHtml && !checkHtml.includes('data-kind="android"')) checkHtml += androidAvailHtml;
-
     let taskHtml = '';
     const task = st.task;
-    if (task) {
+    if (task && task.kind !== 'android') {
       const stateLabel = { preparing: T('准备中'), downloading: T('下载中'), verifying: T('校验中'), ready: T('已完成'), error: T('失败') }[task.state] || task.state;
       const pct = Math.max(0, Math.min(100, Number(task.percent) || 0));
       const speed = task.speed_bps ? ` · ${fmtBytes(task.speed_bps)}/s` : '';
@@ -2139,7 +2113,7 @@
       </section>`;
     }
 
-    const downloads = st.downloads || [];
+    const downloads = (st.downloads || []).filter((r) => r.kind !== 'android');
     const dlRows = downloads.length
       ? downloads.map((r) => {
           const ok = r.status === 'ok';
@@ -2178,7 +2152,7 @@
           ${localHtml}
           ${androidLocalHtml}
           ${publishProg}
-          <p class="hint">${T('启动后会自动把当前运行的 MusicNet 桌面安装包共享到 Yao 网络；发现最新安卓版后会自动在后台下载并更新共享包（每个平台只保留最新版），无需确认，其他节点即可发现并拉取。')}</p>
+          <p class="hint">${T('启动后会自动把当前运行的 MusicNet 程序作为更新包共享到 Yao 网络；发布新版本只需构建并运行新版本，同网络的其他节点即可发现并拉取。')}</p>
         </section>
         <section class="card">
           <h3>${T('检查更新')}</h3>
@@ -2200,7 +2174,7 @@
     return `
       <div class="view-head">
         <h1 class="view-title">${T('更新')}</h1>
-        <div class="view-sub">${T('更新包通过 Yao P2P 分发：桌面版与安卓版各只保留最新一个完整安装包，传输时自动分块，并可同时从多个节点并行拉取。')}</div>
+        <div class="view-sub">${T('更新包通过 Yao P2P 分发：磁盘上只保留一个完整更新包，传输时自动分块，并可同时从多个节点并行拉取。')}</div>
       </div>
       <div class="view-body">${body}</div>`;
   }
@@ -5011,7 +4985,7 @@
     if (!st) return false;
     if (st.publishing || st.checking) return true;
     const t = st.task;
-    return !!(t && (t.state === 'preparing' || t.state === 'downloading' || t.state === 'verifying'));
+    return !!(t && t.kind !== 'android' && (t.state === 'preparing' || t.state === 'downloading' || t.state === 'verifying'));
   }
 
   async function pollUpdate() {
@@ -5492,17 +5466,14 @@
         break;
       }
       case 'upd-download': {
-        const kind = el.dataset.kind === 'android' ? 'android' : 'windows';
-        const av = kind === 'android'
-          ? (S.upd.status && S.upd.status.android_available)
-          : (S.upd.status && S.upd.status.available);
+        const av = S.upd.status && S.upd.status.available;
         if (!av) {
-          toast(kind === 'android' ? T('没有可下载的安卓版安装包，请先检查更新') : T('没有可下载的更新版本，请先检查更新'));
+          toast(T('没有可下载的更新版本，请先检查更新'));
           break;
         }
         el.disabled = true;
         try {
-          const r = await api('POST', '/api/update/download', { version: av.version, hash: av.hash, kind });
+          const r = await api('POST', '/api/update/download', { version: av.version, hash: av.hash, kind: 'windows' });
           if (r && r.status) S.upd.status = r.status;
           if (S.view === 'update') patchUpdateView();
           pollUpdate();
