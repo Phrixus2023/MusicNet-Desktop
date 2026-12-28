@@ -2075,12 +2075,14 @@
     if (avA && avA.version) {
       const peersA = avA.peers || [];
       const peerRowsA = peersA.map((p) => `<span class="tag">${esc(updPeerLabel(p))}</span>`).join(' ');
+      const localA = local && local.android;
+      const hasLocalA = !!(localA && localA.version === avA.version && (!localA.hash || !avA.hash || localA.hash === avA.hash));
       androidAvailHtml = `<div class="cache-task" style="margin-top:14px">
-        <div class="cache-task-line"><b>${T('发现安卓版 {v}', { v: esc(avA.version) })}</b><span>${fmtBytes(avA.size)}</span></div>
+        <div class="cache-task-line"><b>${hasLocalA ? T('安卓版已是最新 {v}', { v: esc(avA.version) }) : T('发现安卓版 {v}', { v: esc(avA.version) })}</b><span>${fmtBytes(avA.size)}</span></div>
         <div class="card-row"><span>${T('安装包')}</span><span>${esc(avA.file_name)}</span></div>
         <div class="card-row"><span>${T('发布节点')}</span><span>${esc(avA.publisher_name || String(avA.publisher_id || '').slice(0, 8))}</span></div>
         <div class="card-row"><span>${T('可提供节点')}</span><span>${peerRowsA || '—'}</span></div>
-        <div style="margin-top:12px"><button class="btn" data-act="upd-download" data-kind="android">${T('下载安卓版')}（${fmtBytes(avA.size)}）</button></div>
+        <p class="hint">${hasLocalA ? T('本机已共享最新安卓版，无需再次下载。') : T('发现最新安卓版后会自动在后台下载并更新共享包，无需确认。')}</p>
       </div>`;
     }
 
@@ -2176,7 +2178,7 @@
           ${localHtml}
           ${androidLocalHtml}
           ${publishProg}
-          <p class="hint">${T('启动后会自动把当前运行的 MusicNet 桌面安装包共享到 Yao 网络；节点下载最新安卓版后也会自动加入共享（每个平台只保留最新版），其他节点即可发现并拉取。')}</p>
+          <p class="hint">${T('启动后会自动把当前运行的 MusicNet 桌面安装包共享到 Yao 网络；发现最新安卓版后会自动在后台下载并更新共享包（每个平台只保留最新版），无需确认，其他节点即可发现并拉取。')}</p>
         </section>
         <section class="card">
           <h3>${T('检查更新')}</h3>
@@ -5486,6 +5488,7 @@
         }
         await loadUpdate();
         if (S.view === 'update') patchUpdateView();
+        if (updTaskActive(S.upd.status)) pollUpdate();
         break;
       }
       case 'upd-download': {

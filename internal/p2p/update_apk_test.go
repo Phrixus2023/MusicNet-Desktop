@@ -269,9 +269,7 @@ func TestUpdateShareIncludesLatestAndroidEndToEnd(t *testing.T) {
 	if st.AndroidAvailable.Hash != hex.EncodeToString(sum[:]) || st.AndroidAvailable.Size != int64(len(apkData)) {
 		t.Fatalf("android artifact mismatch: %+v", st.AndroidAvailable)
 	}
-	if err := svcB.StartAndroidDownload(st.AndroidAvailable.Version, st.AndroidAvailable.Hash); err != nil {
-		t.Fatalf("start android download: %v", err)
-	}
+	// CheckUpdate 发现更新安卓版后应自动后台下载，无需用户确认或显式点击下载。
 	deadline := time.Now().Add(20 * time.Second)
 	var task *UpdateTask
 	for time.Now().Before(deadline) {
@@ -320,5 +318,18 @@ func TestUpdateShareIncludesLatestAndroidEndToEnd(t *testing.T) {
 	}
 	if string(sharedData) != string(apkData) {
 		t.Fatalf("shared apk content mismatch: %q", sharedData)
+	}
+	// 已共享同版本同哈希后，再次检查不应重复下载安卓包。
+	downloadsBefore := len(st.Downloads)
+	if _, err := svcB.CheckUpdate(); err != nil {
+		t.Fatalf("second check update: %v", err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	st = svcB.UpdateStatus()
+	if len(st.Downloads) != downloadsBefore {
+		t.Fatalf("unexpected duplicate android auto download: before=%d after=%d", downloadsBefore, len(st.Downloads))
+	}
+	if st.Task != nil && (st.Task.State == "preparing" || st.Task.State == "downloading" || st.Task.State == "verifying") {
+		t.Fatalf("unexpected android task restarted: %+v", st.Task)
 	}
 }

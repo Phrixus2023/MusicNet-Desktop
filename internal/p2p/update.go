@@ -1554,6 +1554,8 @@ func (s *Service) CheckUpdate() (*UpdateAvailable, error) {
 	if checkErr != "" {
 		return nil, errors.New(checkErr)
 	}
+	// 安卓版共享包不需要用户确认：发现比本机更新的版本就自动后台下载，完成后自动加入共享。
+	s.maybeAutoDownloadAndroid()
 	return avail, nil
 }
 
@@ -1595,6 +1597,46 @@ func (s *Service) StartUpdateDownload(version, hash string) error {
 	s.upd.mu.Unlock()
 	go s.runUpdateDownload(job)
 	return nil
+}
+
+// maybeAutoDownloadAndroid 在发现较新的安卓共享包时自动后台下载，无需用户确认。
+// 已经共享同版本同哈希的安卓包，或已有下载任务进行中时跳过。
+func (s *Service) maybeAutoDownloadAndroid() {
+	if s == nil {
+		return
+	}
+	s.upd.mu.Lock()
+	av := s.upd.androidAvailable
+	if av == nil {
+		s.upd.mu.Unlock()
+		return
+	}
+	if s.upd.downloadBusy {
+		s.upd.mu.Unlock()
+		return
+	}
+	local := s.upd.local
+	if local == nil || strings.TrimSpace(local.Version) == "" {
+		// 本机还没有桌面共享包时无法登记安卓共享包，避免反复下载。
+		s.upd.mu.Unlock()
+		return
+	}
+	if local.Android != nil {
+		c := compareVersion(local.Android.Version, av.Version)
+		if c > 0 || (c == 0 && strings.EqualFold(local.Android.Hash, av.Hash)) {
+			s.upd.mu.Unlock()
+			return
+		}
+	}
+	ver, hash := av.Version, av.Hash
+	s.upd.mu.Unlock()
+	if err := s.StartAndroidDownload(ver, hash); err != nil {
+		if !strings.Contains(err.Error(), "已有更新包正在下载") {
+			s.cfg.Logf("[update] 自动下载安卓版 v%s 未启动: %v", ver, err)
+		}
+		return
+	}
+	s.cfg.Logf("[update] 发现最新安卓版 v%s，已在后台自动下载并准备更新共享包（无需确认）", ver)
 }
 
 // StartAndroidDownload 下载网络中发现的最新安卓安装包；与桌面版更新互不覆盖，但共用一条下载任务。
@@ -2077,6 +2119,9 @@ func (s *Service) runUpdateDownload(job updateDownloadJob) {
 		art := *artifact
 		art.Parts = append([]UpdatePart(nil), artifact.Parts...)
 		s.promoteDownloadedAndroid(&art, finalPath)
+	} else {
+		// 桌面版更新下载期间若发现了新版安卓共享包，等当前任务结束后继续自动处理。
+		s.maybeAutoDownloadAndroid()
 	}
 }
 
