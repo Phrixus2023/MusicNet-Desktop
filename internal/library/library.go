@@ -486,7 +486,7 @@ func (l *Library) FindListBySource(sourceKey string) (model.LocalList, bool) {
 func (l *Library) CreateList(name, cover, sourceKey string, tracks []model.Track) (model.LocalList, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return model.LocalList{}, errors.New("列表名称不能为空")
+		return model.LocalList{}, errors.New("歌单名称不能为空")
 	}
 	if len([]rune(name)) > 60 {
 		name = string([]rune(name)[:60])
@@ -526,7 +526,7 @@ func (l *Library) CreateList(name, cover, sourceKey string, tracks []model.Track
 func (l *Library) RenameList(key, name string) error {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return errors.New("列表名称不能为空")
+		return errors.New("歌单名称不能为空")
 	}
 	if len([]rune(name)) > 60 {
 		name = string([]rune(name)[:60])
@@ -536,7 +536,7 @@ func (l *Library) RenameList(key, name string) error {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return errors.New("列表不存在")
+		return errors.New("歌单不存在")
 	}
 	return nil
 }
@@ -561,7 +561,7 @@ func (l *Library) DeleteList(key string) error {
 func (l *Library) ReplaceListItems(key string, tracks []model.Track) error {
 	old, ok := l.GetList(key)
 	if !ok {
-		return errors.New("列表不存在")
+		return errors.New("歌单不存在")
 	}
 	cover := old.Cover
 	if cover == "" {
@@ -606,7 +606,7 @@ func (l *Library) ListItems(key string) []model.Track {
 // AppendListItems 把曲目追加到列表末尾（已存在的跳过），返回实际新增数量。
 func (l *Library) AppendListItems(key string, tracks []model.Track) (int, error) {
 	if _, ok := l.GetList(key); !ok {
-		return 0, errors.New("列表不存在")
+		return 0, errors.New("歌单不存在")
 	}
 	existing := map[string]bool{}
 	maxPos := -1

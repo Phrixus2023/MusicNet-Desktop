@@ -57,11 +57,11 @@ type Server struct {
 	cacheCancel context.CancelFunc
 
 	// 动态汇总后台预热与在线节点互通状态。
-	feedBuildMu     sync.Mutex
-	feedWarmCh      chan struct{}
-	feedWarmOnce    sync.Once
-	feedWarming     atomic.Bool
-	feedLastShared  atomic.Int64
+	feedBuildMu    sync.Mutex
+	feedWarmCh     chan struct{}
+	feedWarmOnce   sync.Once
+	feedWarming    atomic.Bool
+	feedLastShared atomic.Int64
 }
 
 // New 构造 Server 并注册全部路由。
@@ -590,12 +590,12 @@ func (s *Server) handleCreateList(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if name == "" {
-		writeErr(w, http.StatusBadRequest, "请输入列表名称")
+		writeErr(w, http.StatusBadRequest, "请输入歌单名称")
 		return
 	}
 	list, err := s.d.Lib.CreateList(name, cover, sourceKey, tracks)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "创建列表失败: "+err.Error())
+		writeErr(w, http.StatusInternalServerError, "创建歌单失败: "+err.Error())
 		return
 	}
 	s.publishPlaylists()
@@ -606,7 +606,7 @@ func (s *Server) handleListDetail(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	list, ok := s.d.Lib.GetList(key)
 	if !ok {
-		writeErr(w, http.StatusNotFound, "列表不存在")
+		writeErr(w, http.StatusNotFound, "歌单不存在")
 		return
 	}
 	tracks := s.d.Lib.ListItems(key)
@@ -634,7 +634,7 @@ func (s *Server) handleRenameList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteList(w http.ResponseWriter, r *http.Request) {
 	if err := s.d.Lib.DeleteList(r.PathValue("key")); err != nil {
-		writeErr(w, http.StatusInternalServerError, "删除列表失败: "+err.Error())
+		writeErr(w, http.StatusInternalServerError, "删除歌单失败: "+err.Error())
 		return
 	}
 	s.publishPlaylists()
@@ -659,7 +659,7 @@ func (s *Server) handleAddListItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, ok := s.d.Lib.GetList(key); !ok {
-		writeErr(w, http.StatusNotFound, "列表不存在")
+		writeErr(w, http.StatusNotFound, "歌单不存在")
 		return
 	}
 	tracks := make([]model.Track, 0, len(body.Keys))
@@ -674,7 +674,7 @@ func (s *Server) handleAddListItems(w http.ResponseWriter, r *http.Request) {
 	}
 	added, err := s.d.Lib.AppendListItems(key, tracks)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "添加到列表失败: "+err.Error())
+		writeErr(w, http.StatusInternalServerError, "添加到歌单失败: "+err.Error())
 		return
 	}
 	if added > 0 {
@@ -698,7 +698,7 @@ func (s *Server) handleRemoveListItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.d.Lib.RemoveListItem(key, body.Key); err != nil {
-		writeErr(w, http.StatusInternalServerError, "移出列表失败: "+err.Error())
+		writeErr(w, http.StatusInternalServerError, "移出歌单失败: "+err.Error())
 		return
 	}
 	s.publishPlaylists()

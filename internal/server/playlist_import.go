@@ -93,7 +93,7 @@ func (s *Server) handleImportPlaylist(w http.ResponseWriter, r *http.Request) {
 	var list model.LocalList
 	if existing, ok := s.d.Lib.FindListBySource(sourceKey); ok {
 		if err := s.d.Lib.ReplaceListItems(existing.Key, tracks); err != nil {
-			writeErr(w, http.StatusInternalServerError, "更新列表失败: "+err.Error())
+			writeErr(w, http.StatusInternalServerError, "更新歌单失败: "+err.Error())
 			return
 		}
 		if cur, ok := s.d.Lib.GetList(existing.Key); ok {
@@ -105,12 +105,12 @@ func (s *Server) handleImportPlaylist(w http.ResponseWriter, r *http.Request) {
 	} else {
 		list, err = s.d.Lib.CreateList(name, cover, sourceKey, tracks)
 		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "创建列表失败: "+err.Error())
+			writeErr(w, http.StatusInternalServerError, "创建歌单失败: "+err.Error())
 			return
 		}
 	}
 	s.publishPlaylists()
-	s.d.Logf("[import] 从 %s 导入歌单 %s 为列表「%s」，曲目 %d 首（更新=%v）", platformName, playlistID, list.Name, list.TrackCount, updated)
+	s.d.Logf("[import] 从 %s 导入歌单 %s 为歌单「%s」，曲目 %d 首（更新=%v）", platformName, playlistID, list.Name, list.TrackCount, updated)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"list":          list,
 		"updated":       updated,

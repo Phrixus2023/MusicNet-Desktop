@@ -90,7 +90,7 @@
     radio: { stations: [], sources: [], categories: [], loaded: false, loading: false, error: '', q: '', cat: '全部', source: '', buffering: false, currentId: null },
     modal: null, // { type, title, key?, trackKey?, name? }
     menu: null, // 曲目右键菜单 { key, ctx }
-    favorites: { tracks: [], playlists: [], loading: false }, // 收藏并入「列表」页
+    favorites: { tracks: [], playlists: [], loading: false }, // 收藏并入「歌单」页
     history: [],
     feed: { data: null, loading: false, refreshing: false, streaming: false, abort: null, error: '', tab: 'all', newsLimit: 40, releaseLimit: 24, loadedAt: 0, seq: 0, warmTimer: null, warmPolls: 0, patchTimer: null },
     p2p: { status: null, peers: [], cardInput: '', error: '', contrib: null, connLog: [] },
@@ -628,7 +628,7 @@
       : String(i + 1).padStart(2, '0'));
     const actionBtn = ctx === 'list'
       ? ''
-      : `<button class="icon-btn t-fav" data-act="add-to-list" data-key="${esc(t.key)}" title="${T('添加到列表')}">${ICON.plus}</button>`;
+      : `<button class="icon-btn t-fav" data-act="add-to-list" data-key="${esc(t.key)}" title="${T('添加到歌单')}">${ICON.plus}</button>`;
     const albumCell = t.album
       ? `<button class="t-album t-album-link" data-act="open-album" data-name="${esc(t.album)}" data-artist="${esc(t.artist || '')}" title="${T('查看专辑「{album}」', { album: esc(t.album) })}">${esc(t.album)}</button>`
       : `<div class="t-album"></div>`;
@@ -754,7 +754,7 @@
     if (s.q) {
       return `<div class="empty">${T('没有找到匹配「{q}」的共享歌单，换个关键词试试', { q: esc(s.q) })}</div>${s.page > 1 ? sharedPagerHtml() : ''}`;
     }
-    return `<div class="empty">${T('还没有在线节点分享歌单。让对方节点保持在线并在「节点」页连接成功；你自己的「我的列表」也会自动共享出去')}</div>${s.page > 1 ? sharedPagerHtml() : ''}`;
+    return `<div class="empty">${T('还没有在线节点分享歌单。让对方节点保持在线并在「节点」页连接成功；你自己的「我的歌单」也会自动共享出去')}</div>${s.page > 1 ? sharedPagerHtml() : ''}`;
   }
 
   function tplShared() {
@@ -767,7 +767,7 @@
     if (tab === 'heat') sub = T('近 7 天在线节点 P2P 取用情况汇总的热门曲目');
     else if (tab === 'now') sub = T('在线节点当前正在播放的歌曲；左键可播放，右键可进入该节点的共享歌单 · {n} 个在线节点', { n: s.online || 0 });
     else if (s.node) sub = T('仅显示节点 {node} 分享的歌单 · {n} 个在线节点', { node: s.node, n: s.online || 0 });
-    else sub = T('汇总在线节点公开的「我的列表」；你自己的列表也会自动共享给其它节点 · {n} 个在线节点', { n: s.online || 0 });
+    else sub = T('汇总在线节点公开的「我的歌单」；你自己的歌单也会自动共享给其它节点 · {n} 个在线节点', { n: s.online || 0 });
     const nodeChip = tab === 'playlists' && s.node
       ? `<div class="shared-node-chip">
           <span>${T('仅看节点')} <code title="${esc(s.node)}">${esc(s.node)}</code></span>
@@ -805,7 +805,7 @@
     const actions = `
       <div class="pl-actions">
         <button class="btn primary" data-act="play-shared" ${d.tracks.length ? '' : 'disabled'}>${ICON.play.replace('<svg', '<svg width="14" height="14"')} ${T('播放全部')}</button>
-        <button class="btn" data-act="import-shared" data-node="${esc(d.node)}" data-id="${esc(d.id)}" ${d.tracks.length ? '' : 'disabled'}>${ICON.plus.replace('<svg', '<svg width="14" height="14"')} ${T('导入到我的列表')}</button>
+        <button class="btn" data-act="import-shared" data-node="${esc(d.node)}" data-id="${esc(d.id)}" ${d.tracks.length ? '' : 'disabled'}>${ICON.plus.replace('<svg', '<svg width="14" height="14"')} ${T('导入到我的歌单')}</button>
         <button class="btn ghost" data-act="refresh-shared" data-node="${esc(d.node)}" data-id="${esc(d.id)}">${T('刷新')}</button>
       </div>`;
     let body;
@@ -933,7 +933,7 @@
       r.categories = (d && d.categories) || [];
       r.loaded = true;
     } catch (e) {
-      r.error = (e && e.message) || T('电台列表加载失败');
+      r.error = (e && e.message) || T('电台歌单加载失败');
     }
     r.loading = false;
     if (S.view === 'radio') renderView();
@@ -986,7 +986,7 @@
     const backToSearch = !S.playlistFrom || S.playlistFrom === 'search';
     const head = backToSearch
       ? `<button class="back-link" data-act="back-search">${T('← 返回搜索')}</button>`
-      : `<button class="back-link" data-act="back-lists">${T('← 返回列表')}</button>`;
+      : `<button class="back-link" data-act="back-lists">${T('← 返回歌单')}</button>`;
     if (!p.key) {
       const msg = pv.loading ? `<div class="empty">${T('正在查找专辑「{name}」…', { name: esc(p.name || '') })}</div>` : `<div class="empty err">${esc(pv.error || T('专辑加载失败'))}</div>`;
       return `${head}${msg}`;
@@ -995,7 +995,7 @@
       <div class="pl-actions">
         <button class="btn primary" data-act="play-playlist" ${pv.tracks.length ? '' : 'disabled'}>${ICON.play.replace('<svg', '<svg width="14" height="14"')} ${T('播放全部')}</button>
         <button class="btn ${p.favorite ? 'on' : ''}" data-act="fav-playlist" data-key="${esc(p.key)}">${ICON.heart.replace('<svg', '<svg width="14" height="14"')} ${p.favorite ? T('已收藏{kind}', { kind: kindLabel }) : T('收藏{kind}', { kind: kindLabel })}</button>
-        <button class="btn" data-act="save-playlist-as-list" data-key="${esc(p.key)}" title="${T('把整张{kind}的歌存进「我的列表」', { kind: kindLabel })}">${ICON.plus.replace('<svg', '<svg width="14" height="14"')} ${isAlbum ? T('专辑收藏为列表') : T('收藏为列表')}</button>
+        <button class="btn" data-act="save-playlist-as-list" data-key="${esc(p.key)}" title="${T('把整张{kind}的歌存进「我的歌单」', { kind: kindLabel })}">${ICON.plus.replace('<svg', '<svg width="14" height="14"')} ${isAlbum ? T('专辑收藏为歌单') : T('收藏为歌单')}</button>
         <button class="btn ghost" data-act="refresh-playlist">${T('刷新{kind}', { kind: kindLabel })}</button>
       </div>`;
     let body;
@@ -1018,7 +1018,7 @@
       <div class="view-body">${body}</div>`;
   }
 
-  // ---------- 我的列表（本机自建歌单） ----------
+  // ---------- 我的歌单（本机自建歌单） ----------
 
   function listCard(p) {
     return `<div class="pl-card" data-act="open-list" data-key="${esc(p.key)}">
@@ -1042,12 +1042,12 @@
     const L = S.lists;
     const F = S.favorites;
     const loadingFirst = (L.loading && !L.items.length) || (F.loading && !F.tracks.length && !F.playlists.length);
-    // 我的列表
+    // 我的歌单
     let listsHtml;
     if (L.loading && !L.items.length) listsHtml = `<div class="sec-empty">${T('读取中…')}</div>`;
-    else if (!L.items.length) listsHtml = `<div class="sec-empty">${T('还没有自建列表。点右上角「导入列表」粘贴音乐平台的歌单分享链接，也可以新建空白列表')}</div>`;
+    else if (!L.items.length) listsHtml = `<div class="sec-empty">${T('还没有自建歌单。点右上角「导入歌单」粘贴音乐平台的歌单分享链接，也可以新建空白歌单')}</div>`;
     else listsHtml = `<div class="pl-grid">${L.items.map(listCard).join('')}</div>`;
-    // 收藏的歌曲（合并在列表页内）
+    // 收藏的歌曲（合并在歌单页内）
     let favTracksHtml;
     if (F.loading && !F.tracks.length) favTracksHtml = `<div class="sec-empty">${T('读取中…')}</div>`;
     else if (!F.tracks.length) favTracksHtml = `<div class="sec-empty">${T('还没有收藏歌曲，在任意歌曲右侧点 ♥ 即可收藏')}</div>`;
@@ -1060,16 +1060,16 @@
     return `
       <div class="view-head">
         <div class="opts-row" style="margin-top:0">
-          <h1 class="view-title" style="margin:0">${T('列表')}</h1>
+          <h1 class="view-title" style="margin:0">${T('歌单')}</h1>
           <div style="display:flex;gap:8px;align-items:center">
-            <button class="btn primary" data-act="new-list">${T('＋ 新建列表')}</button>
-            <button class="btn" data-act="import-playlist">${T('导入列表')}</button>
+            <button class="btn primary" data-act="new-list">${T('＋ 新建歌单')}</button>
+            <button class="btn" data-act="import-playlist">${T('导入歌单')}</button>
           </div>
         </div>
       </div>
       ${loadingFirst && !L.items.length && !F.tracks.length && !F.playlists.length ? `<div class="view-body"><div class="empty">${T('读取中…')}</div></div>` : `<div class="view-body">
         <section class="list-sec">
-          <div class="sec-head"><h3 title="${T('你的列表会自动发布到 Yao 网络，在线节点可在「共享歌单」里搜索到')}">${T('我的列表')}</h3><span class="muted">${T('{n} 个', { n: L.items.length })}</span></div>
+          <div class="sec-head"><h3 title="${T('你的歌单会自动发布到 Yao 网络，在线节点可在「共享歌单」里搜索到')}">${T('我的歌单')}</h3><span class="muted">${T('{n} 个', { n: L.items.length })}</span></div>
           ${listsHtml}
         </section>
         <section class="list-sec">
@@ -1088,30 +1088,30 @@
 
   function tplListView() {
     const lv = S.listView;
-    const back = `<button class="back-link" data-act="back-lists">${T('← 返回列表')}</button>`;
+    const back = `<button class="back-link" data-act="back-lists">${T('← 返回歌单')}</button>`;
     if (!lv) return back;
     const p = lv.list;
     if (!p) {
-      const msg = lv.loading ? `<div class="empty">${T('正在读取列表…')}</div>` : `<div class="empty err">${esc(lv.error || T('列表加载失败'))}</div>`;
+      const msg = lv.loading ? `<div class="empty">${T('正在读取歌单…')}</div>` : `<div class="empty err">${esc(lv.error || T('歌单加载失败'))}</div>`;
       return `${back}${msg}`;
     }
     const actions = `
       <div class="pl-actions">
         <button class="btn primary" data-act="play-list" ${lv.tracks.length ? '' : 'disabled'}>${ICON.play.replace('<svg', '<svg width="14" height="14"')} ${T('播放全部')}</button>
         <button class="btn" data-act="rename-list" data-key="${esc(p.key)}">${T('重命名')}</button>
-        <button class="btn ghost" data-act="delete-list" data-key="${esc(p.key)}">${T('删除列表')}</button>
+        <button class="btn ghost" data-act="delete-list" data-key="${esc(p.key)}">${T('删除歌单')}</button>
       </div>`;
     let body;
-    if (lv.loading) body = `<div class="empty">${T('正在读取列表…')}</div>`;
+    if (lv.loading) body = `<div class="empty">${T('正在读取歌单…')}</div>`;
     else if (lv.error) body = `<div class="empty err">${esc(lv.error)}</div>`;
-    else if (!lv.tracks.length) body = `<div class="empty">${T('列表还是空的：在任意歌曲右侧点「＋」即可加入')}</div>`;
+    else if (!lv.tracks.length) body = `<div class="empty">${T('歌单还是空的：在任意歌曲右侧点「＋」即可加入')}</div>`;
     else body = `<div class="track-list">${lv.tracks.map((t, i) => trackRow(t, i, 'list')).join('')}</div>`;
     return `
       ${back}
       <div class="pl-hero">
         ${coverHtml(p.cover, '☰')}
         <div class="pl-hero-info">
-          <div class="eyebrow">${T('列表')}</div>
+          <div class="eyebrow">${T('歌单')}</div>
           <h2>${esc(p.name)}</h2>
           <div class="sub">${T('{n} 首', { n: lv.tracks.length })}${p.source_key ? ' · ' + T('收藏自在线歌单') : ' · ' + T('本机自建')}</div>
           ${actions}
@@ -2211,7 +2211,7 @@
         ? { name: T('系统浏览器 / 本地服务'), detail: T('Go 本地 HTTP 服务 + 系统浏览器窗口，不依赖内嵌 WebView') }
         : { name: 'Wails v2', detail: `${a.wails_version || 'v2'} · ${T('桌面壳 / 原生 WebView')}` },
       { name: 'Go', detail: `${a.go_version || '—'} · ${T('后端语言与并发运行时')}` },
-      { name: 'SQLite', detail: `${a.sqlite_version || 'SQLite'} · ${T('本地曲库、列表与历史存储')}` },
+      { name: 'SQLite', detail: `${a.sqlite_version || 'SQLite'} · ${T('本地曲库、歌单与历史存储')}` },
       { name: 'Yao-Core', detail: T('进程内嵌 · P2P 节点 / DHT / 分块传输 / mDNS') },
       { name: 'music-lib', detail: T('多平台音源聚合，GD 音乐台 / Audius / Internet Archive 补充') },
       { name: 'HTML / CSS / JavaScript', detail: browser ? T('共享静态前端，由内嵌资源服务器提供') : T('原生静态前端，内嵌进单文件可执行程序') },
@@ -3730,7 +3730,7 @@
         }
       }
       renderView();
-      // 收藏后在列表页要看到新歌：下次进入列表页会拉取；此处若已在该页则静默刷新
+      // 收藏后在歌单页要看到新歌：下次进入歌单页会拉取；此处若已在该页则静默刷新
       if (S.view === 'lists') refreshFavoritesQuiet();
     } catch (e) { toast(e.message); }
   }
@@ -4246,13 +4246,13 @@
     toast('正在导入共享歌单…');
     try {
       const r = await api('POST', '/api/network/playlists/import', { node, id });
-      toast(T('已导入为列表「{name}」（{n} 首）', { name: r.list.name, n: r.list.track_count }));
+      toast(T('已导入为歌单「{name}」（{n} 首）', { name: r.list.name, n: r.list.track_count }));
       await refreshListsQuiet();
       openList(r.list.key);
     } catch (e) { toast(e.message); }
   }
 
-  // ---------- 我的列表 ----------
+  // ---------- 我的歌单 ----------
 
   async function loadLists() {
     S.lists.loading = true;
@@ -4291,10 +4291,10 @@
   }
 
   async function savePlaylistAsList(pk) {
-    toast('正在把歌单收藏为列表…');
+    toast('正在保存到我的歌单…');
     try {
       const r = await api('POST', '/api/lists', { from_playlist: pk });
-      toast(r.existing ? T('这个歌单已在列表「{name}」里', { name: r.list.name }) : T('已收藏为列表「{name}」（{n} 首）', { name: r.list.name, n: r.list.track_count }));
+      toast(r.existing ? T('这个歌单已在「{name}」里', { name: r.list.name }) : T('已收藏为歌单「{name}」（{n} 首）', { name: r.list.name, n: r.list.track_count }));
       await refreshListsQuiet();
       openList(r.list.key);
     } catch (e) { toast(e.message); }
@@ -4326,7 +4326,7 @@
     updatePlayer();
   }
 
-  // 移出当前列表并删除这首歌的本地缓存文件。
+  // 移出当前歌单并删除这首歌的本地缓存文件。
   async function removeFromListAndDelete(trackKey) {
     const lv = S.listView;
     if (!lv || !lv.list) return;
@@ -4400,36 +4400,36 @@
     let body = '';
     let foot = '';
     if (m.type === 'new-list') {
-      body = `<div class="field"><label>${T('列表名称')}</label><input id="modal-input" data-modal-input maxlength="60" placeholder="${T('例如：通勤循环')}" value="${esc(m.name || '')}" autocomplete="off"></div>`;
+      body = `<div class="field"><label>${T('歌单名称')}</label><input id="modal-input" data-modal-input maxlength="60" placeholder="${T('例如：通勤循环')}" value="${esc(m.name || '')}" autocomplete="off"></div>`;
       foot = `<button class="btn ghost" data-act="modal-cancel">${T('取消')}</button><button class="btn primary" data-act="modal-confirm">${T('创建')}</button>`;
     } else if (m.type === 'import-playlist') {
       const platformOptions = [{ value: '', label: T('自动识别（粘贴分享链接时推荐）') }].concat(IMPORT_PLATFORMS.map((p) => ({ value: p.id, label: T(p.name) })));
       const platformDd = ddHtml({ name: 'modal-platform', options: platformOptions, value: m.platform || '', inputId: 'modal-platform', ariaLabel: T('音源平台') });
       body = `<div class="field"><label>${T('歌单分享链接或歌单 ID')}</label><input id="modal-input" data-modal-input maxlength="600" placeholder="${T('粘贴歌单分享链接，或输入纯歌单 ID')}" value="" autocomplete="off"></div>
         <div class="field"><label>${T('音源平台')}</label>${platformDd}</div>
-        <div class="field"><label>${T('列表名称（可选）')}</label><input id="modal-name-input" maxlength="60" placeholder="${T('不填则自动命名')}" value="" autocomplete="off"></div>
-        <p class="modal-text">${T('支持网易云音乐、QQ音乐、酷狗、酷我、咪咕、JOOX、Audius。直接粘贴各平台的歌单分享链接会自动识别音源；如果只填纯歌单 ID，请手动选择音源平台。同一歌单重复导入会更新已有列表。')}</p>`;
+        <div class="field"><label>${T('歌单名称（可选）')}</label><input id="modal-name-input" maxlength="60" placeholder="${T('不填则自动命名')}" value="" autocomplete="off"></div>
+        <p class="modal-text">${T('支持网易云音乐、QQ音乐、酷狗、酷我、咪咕、JOOX、Audius。直接粘贴各平台的歌单分享链接会自动识别音源；如果只填纯歌单 ID，请手动选择音源平台。同一歌单重复导入会更新已有歌单。')}</p>`;
       foot = `<button class="btn ghost" data-act="modal-cancel">${T('取消')}</button><button class="btn primary" data-act="modal-confirm">${T('导入')}</button>`;
     } else if (m.type === 'add-to-list') {
       const items = S.lists.items || [];
       const listHtml = items.length
         ? `<div class="modal-list">${items.map((p) => `<button class="modal-item" data-act="modal-pick" data-key="${esc(p.key)}"><span class="mi-name">${esc(p.name)}</span><span class="mi-sub">${T('{n} 首', { n: p.track_count })}</span></button>`).join('')}</div>`
-        : `<div class="modal-empty">${T('还没有列表，在下面新建一个')}</div>`;
-      body = `${listHtml}<div class="field"><label>${T('新建列表并加入')}</label><div class="row"><input id="modal-input" data-modal-input maxlength="60" placeholder="${T('输入列表名称')}" value="${esc(m.name || '')}" autocomplete="off"><button class="btn primary" data-act="modal-confirm">${T('新建并加入')}</button></div></div>`;
+        : `<div class="modal-empty">${T('还没有歌单，在下面新建一个')}</div>`;
+      body = `${listHtml}<div class="field"><label>${T('新建歌单并加入')}</label><div class="row"><input id="modal-input" data-modal-input maxlength="60" placeholder="${T('输入歌单名称')}" value="${esc(m.name || '')}" autocomplete="off"><button class="btn primary" data-act="modal-confirm">${T('新建并加入')}</button></div></div>`;
       foot = `<button class="btn ghost" data-act="modal-cancel">${T('关闭')}</button>`;
     } else if (m.type === 'rename-list') {
       body = `<div class="field"><label>${T('新名称')}</label><input id="modal-input" data-modal-input maxlength="60" value="${esc(m.name || '')}" autocomplete="off"></div>`;
       foot = `<button class="btn ghost" data-act="modal-cancel">${T('取消')}</button><button class="btn primary" data-act="modal-confirm">${T('保存')}</button>`;
     } else if (m.type === 'confirm-delete') {
-      body = `<p class="modal-text">${T('确定删除列表「{name}」吗？只是删掉这个列表，歌曲本身和本地缓存不受影响。', { name: esc(m.name || '') })}</p>`;
+      body = `<p class="modal-text">${T('确定删除歌单「{name}」吗？只是删掉这个歌单，歌曲本身和本地缓存不受影响。', { name: esc(m.name || '') })}</p>`;
       foot = `<button class="btn ghost" data-act="modal-cancel">${T('取消')}</button><button class="btn danger" data-act="modal-confirm">${T('删除')}</button>`;
     } else if (m.type === 'confirm-remove-delete') {
       body = m.cached
-        ? `<p class="modal-text">${T('确定把「{name}」移出当前列表，并删除它的本地缓存文件吗？删除后再次播放会重新从 P2P 节点或在线音源取回。', { name: esc(m.name || '') })}</p>`
-        : `<p class="modal-text">${T('「{name}」目前没有本地缓存文件，将只把它移出当前列表。', { name: esc(m.name || '') })}</p>`;
+        ? `<p class="modal-text">${T('确定把「{name}」移出当前歌单，并删除它的本地缓存文件吗？删除后再次播放会重新从 P2P 节点或在线音源取回。', { name: esc(m.name || '') })}</p>`
+        : `<p class="modal-text">${T('「{name}」目前没有本地缓存文件，将只把它移出当前歌单。', { name: esc(m.name || '') })}</p>`;
       foot = `<button class="btn ghost" data-act="modal-cancel">${T('取消')}</button>` + (m.cached
         ? `<button class="btn danger" data-act="modal-confirm">${T('移出并删除')}</button>`
-        : `<button class="btn primary" data-act="modal-confirm">${T('移出列表')}</button>`);
+        : `<button class="btn primary" data-act="modal-confirm">${T('移出歌单')}</button>`);
     } else if (m.type === 'install-pwa') {
       body = `<div class="pwa-install-body">
         <img class="pwa-install-logo" src="icon-128.png" alt="">
@@ -4538,11 +4538,11 @@
     const input = document.querySelector('#modal-root #modal-input');
     const val = (input ? input.value : (m.name || '')).trim();
     if (m.type === 'new-list') {
-      if (!val) { toast('请输入列表名称'); return; }
+      if (!val) { toast('请输入歌单名称'); return; }
       try {
         const r = await api('POST', '/api/lists', { name: val });
         closeModal();
-        toast(T('已创建列表「{name}」', { name: r.list.name }));
+        toast(T('已创建歌单「{name}」', { name: r.list.name }));
         await refreshListsQuiet();
         openList(r.list.key);
       } catch (e) { toast(e.message); }
@@ -4559,16 +4559,16 @@
         closeModal();
         const fromName = r.platform_name || '在线音源';
         toast(r.updated
-          ? T('已从{source}更新列表「{name}」，共 {n} 首', { source: fromName, name: r.list.name, n: r.list.track_count })
-          : T('已从{source}导入列表「{name}」，共 {n} 首', { source: fromName, name: r.list.name, n: r.list.track_count }));
+          ? T('已从{source}更新歌单「{name}」，共 {n} 首', { source: fromName, name: r.list.name, n: r.list.track_count })
+          : T('已从{source}导入歌单「{name}」，共 {n} 首', { source: fromName, name: r.list.name, n: r.list.track_count }));
         await loadLists();
         openList(r.list.key);
       } catch (e) { toast(e.message); }
     } else if (m.type === 'add-to-list') {
-      if (!val) { toast('请输入列表名称'); return; }
+      if (!val) { toast('请输入歌单名称'); return; }
       await createListAndAdd(val, m.trackKey);
     } else if (m.type === 'rename-list') {
-      if (!val) { toast('请输入列表名称'); return; }
+      if (!val) { toast('请输入歌单名称'); return; }
       try {
         await api('PATCH', '/api/list/' + encodeURIComponent(m.key), { name: val });
         closeModal();
@@ -4580,7 +4580,7 @@
       try {
         await api('DELETE', '/api/list/' + encodeURIComponent(m.key));
         closeModal();
-        toast(T('已删除列表「{name}」', { name: m.name || '' }));
+        toast(T('已删除歌单「{name}」', { name: m.name || '' }));
         S.listView = null;
         S.view = 'lists';
         renderView();
@@ -4595,7 +4595,7 @@
 
   async function openAddToListModal(trackKey) {
     await refreshListsQuiet();
-    openModal({ type: 'add-to-list', title: '添加到列表', trackKey });
+    openModal({ type: 'add-to-list', title: '添加到歌单', trackKey });
   }
 
   function bindModalEvents() {
@@ -4657,7 +4657,7 @@
     if (!el) return;
     const items = [
       { mact: 'menu-play', label: T('播放') },
-      { mact: 'menu-add-list', label: T('添加到列表') },
+      { mact: 'menu-add-list', label: T('添加到歌单') },
     ];
     const cur = ctxTracks(ctx).find((t) => t.key === key);
     if (cur && String(cur.artist || '').trim()) {
@@ -5262,10 +5262,10 @@
         savePlaylistAsList(el.dataset.key);
         break;
       case 'new-list':
-        openModal({ type: 'new-list', title: '新建列表', name: '' });
+        openModal({ type: 'new-list', title: '新建歌单', name: '' });
         break;
       case 'import-playlist':
-        openModal({ type: 'import-playlist', title: '导入列表' });
+        openModal({ type: 'import-playlist', title: '导入歌单' });
         break;
       case 'open-list':
         openList(el.dataset.key);
@@ -5346,10 +5346,10 @@
         loadRadio(true);
         break;
       case 'rename-list':
-        if (S.listView && S.listView.list) openModal({ type: 'rename-list', title: '重命名列表', key: el.dataset.key, name: S.listView.list.name });
+        if (S.listView && S.listView.list) openModal({ type: 'rename-list', title: '重命名歌单', key: el.dataset.key, name: S.listView.list.name });
         break;
       case 'delete-list':
-        if (S.listView && S.listView.list) openModal({ type: 'confirm-delete', title: '删除列表', key: el.dataset.key, name: S.listView.list.name });
+        if (S.listView && S.listView.list) openModal({ type: 'confirm-delete', title: '删除歌单', key: el.dataset.key, name: S.listView.list.name });
         break;
       case 'add-to-list':
         openAddToListModal(el.dataset.key);

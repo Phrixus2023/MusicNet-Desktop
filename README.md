@@ -10,7 +10,7 @@
 
 ## 界面预览
 
-![MusicNet Desktop 列表与封面](docs/screenshots/lists.png)
+![MusicNet Desktop 歌单与封面](docs/screenshots/lists.png)
 
 | 共享歌单（在线歌单 / 网络热门曲目） | 单曲播放（歌词 / 评论 / 音效） |
 | --- | --- |
@@ -27,7 +27,7 @@
 | 模块 | 说明 |
 | --- | --- |
 | 搜索 | 多平台切换；单曲 / 歌单两种结果；点击即播 |
-| 播放 | 底部播放条（上一首 / 播放暂停 / 下一首 / 进度拖动 / 音量 / 静音）；队列跟随所在列表；播放全部或连续播放时遇到音源失效 / 无法解析的歌曲会自动跳到下一首（连续整张歌单都失败时停止并提示，避免死循环） |
+| 播放 | 底部播放条（上一首 / 播放暂停 / 下一首 / 进度拖动 / 音量 / 静音）；队列跟随所在歌单；播放全部或连续播放时遇到音源失效 / 无法解析的歌曲会自动跳到下一首（连续整张歌单都失败时停止并提示，避免死循环） |
 | 播放解析优先级 | 本地缓存（含本机其它音源的同曲复用）→ 在线节点 P2P 取回（同曲目键精确匹配优先，未命中则跨源同曲匹配）→ 在线音源下载（所选音源解析地址或下载失败时，自动到其它平台按「歌名+歌手 → 纯歌手 → 同名专辑逐曲」多级查找同一录音重试，兼容 JOOX 罗马音歌名与简繁署名差异），下载后落本地缓存并回填做种；未缓存的 P2P 取回与在线下载支持边下边播，首批音频到达即开始播放 |
 | 收藏 | 收藏 / 取消收藏歌曲与歌单，收藏页分「歌曲 / 歌单」 |
 | 播放历史 | 自动记录（同一首 60 秒内去重，保留最近 500 条），可一键清空 |
@@ -35,12 +35,12 @@
 | 缓存目录与本地曲库 | 节点页「缓存目录与本地曲库」分为两部分：① **下载缓存目录**（必需）：保存从在线音源下载的托管缓存，可设为任意本机文件夹、移动硬盘或 NAS 挂载路径，切换时自动把已下载缓存复制到新目录，不移动 / 删除原有文件；② **本地曲库文件夹**（可添加多个）：用户自行添加本机硬盘、移动硬盘或 NAS 上的音乐文件夹，程序自动扫描其中的 MP3 / FLAC / M4A / AAC / OGG / OPUS / WAV（读取内嵌标签，缺失时按「歌手 - 歌名」文件名回退），直接登记并共享到 Yao 网络，不复制原文件；每个路径可单独移除（只移出索引、不删原文件），路径暂时不可用（如 NAS 未挂载）时保留原索引；支持重新扫描、恢复默认缓存目录，重启后沿用设置并在启动时后台扫描 |
 | 我的贡献 | 节点页「我的贡献」记录本机共享的音乐（托管缓存或本地曲库文件）被其他节点通过 Yao 网络取用的明细：对方节点、曲目、来源类型、提供流量与获得积分；按「每提供 1 MB 流量计 1 积分（不足 1 MB 按 1 分计）」累计，持久化到 `p2p\contrib.json` |
 | 单曲 P2P 热度 | 「共享歌单 → 网络热门曲目」与搜索结果徽标展示近 7 天在线节点通过 P2P 取歌的近似热度：本机按曲目累计独立取用节点与有效节点日（同一节点对同一首歌每天只计 1 次，并用 7 天位图跨缓存节点按位去重），统计小文档发布到 DHT 键 `musicnet:heat:<nodeID>`，查询时并发汇总在线节点；热度分 = 独立节点数 × 100 + 有效节点日 × 10，持久化到 `p2p\heat.json` |
-| 网络正在听 | 「共享歌单 → 正在听」汇总其他在线节点当前播放的歌曲：节点播放时把歌名 / 歌手 / 专辑 / 时长 / 封面发布到 DHT 键 `musicnet:now:<nodeID>`（2 分钟过期、25 秒续期，暂停 / 停止 / 关闭共享立即写入撤销墓碑），不发布本地路径或音源信息；支持左键搜索并播放该歌曲，右键「进入该节点的共享歌单」按节点筛选共享列表；节点页可开关「共享正在听」 |
+| 网络正在听 | 「共享歌单 → 正在听」汇总其他在线节点当前播放的歌曲：节点播放时把歌名 / 歌手 / 专辑 / 时长 / 封面发布到 DHT 键 `musicnet:now:<nodeID>`（2 分钟过期、25 秒续期，暂停 / 停止 / 关闭共享立即写入撤销墓碑），不发布本地路径或音源信息；支持左键搜索并播放该歌曲，右键「进入该节点的共享歌单」按节点筛选共享歌单；节点页可开关「共享正在听」 |
 | 缓存容量上限 | 节点页「下载缓存目录」里可设置缓存容量上限（GB，0 或留空 = 不限，默认不限）：达到上限后不再下载 / 从 P2P 取回新的缓存曲目，并给出中文提示；不自动删除已有缓存，已缓存曲目仍可正常播放和共享；本地曲库文件夹不占用该额度 |
 | 歌手主页 | 曲目右键菜单「歌手主页」自动从 MusicBrainz（官网 / 博客 / Bandcamp / 社交平台 / 视频频道）与网易云音乐歌手页解析主页链接，并按歌手缓存在本地 `artist_links.json`；弹窗内点击用系统默认浏览器打开（仅允许 http/https），也支持手动绑定博客 / 抖音 / 微博 / B站 / 官网等主页链接并保存在本机（按域名自动识别平台标签）；「共享歌单 → 正在听」右键同样可用 |
 | 作者动态 | 曲目右键菜单「作者动态」汇总该歌手近期全网资讯（优先百度资讯搜索，抓取失败或没有近期相关结果时回退 360 资讯搜索，按歌手名/娱乐语境过滤分词误匹配与同名不同人，演出只按标题匹配并跳过场馆名误匹配；百度资讯触发安全验证后暂停该源 10 分钟避免连续风控）与近期发行作品（网易云音乐歌手专辑 / 单曲），弹窗内显示封面、发布时间、来源与摘要，点击条目用系统默认浏览器打开原文；数据缓存在本地 `artist_activity.json`（30 分钟，部分来源失败时 8 分钟，可手动刷新），「共享歌单 → 正在听」右键同样可用 |
-| 动态 | 与「搜索」页合并：搜索框为空时自动汇总「收藏歌曲 / 我的列表 / 收藏的歌单」中所有歌手的近期全网资讯与网易云近期作品（输入关键词后展示搜索单曲 / 歌单结果，清空即回到动态），按时间倒序展示，支持「全部 / 资讯 / 作品」筛选、分页显示更多、手动强制刷新；点击歌手可打开作者动态弹窗，点击条目用系统默认浏览器打开原文，同一歌手只按主歌手去重；支持流式按条更新（先展示本机缓存快照，再合并在线节点共享动态并逐位歌手推送新抓取结果；后台先对比新旧资讯 / 作品内容，没有新增或变化时不向前端推送）；程序启动约 3 秒后及每 10 分钟在后台自动预热（收藏 / 列表变化后约 3 秒也会触发），并在后台与在线节点互通各自收藏相关的动态缓存快照（签名校验、按歌手名合并去重） |
-| 共享歌单 | 侧栏「共享歌单」页汇总所有在线节点公开的「我的列表」，支持按歌单名 / 节点名 / 歌单内歌曲搜索、分页浏览、直接播放与一键导入到我的列表；本机列表的新建、重命名、增删歌曲、删除都会自动重新发布到 Yao 网络 |
+| 动态 | 与「搜索」页合并：搜索框为空时自动汇总「收藏歌曲 / 我的歌单 / 收藏的歌单」中所有歌手的近期全网资讯与网易云近期作品（输入关键词后展示搜索单曲 / 歌单结果，清空即回到动态），按时间倒序展示，支持「全部 / 资讯 / 作品」筛选、分页显示更多、手动强制刷新；点击歌手可打开作者动态弹窗，点击条目用系统默认浏览器打开原文，同一歌手只按主歌手去重；支持流式按条更新（先展示本机缓存快照，再合并在线节点共享动态并逐位歌手推送新抓取结果；后台先对比新旧资讯 / 作品内容，没有新增或变化时不向前端推送）；程序启动约 3 秒后及每 10 分钟在后台自动预热（收藏 / 歌单变化后约 3 秒也会触发），并在后台与在线节点互通各自收藏相关的动态缓存快照（签名校验、按歌手名合并去重） |
+| 共享歌单 | 侧栏「共享歌单」页汇总所有在线节点公开的「我的歌单」，支持按歌单名 / 节点名 / 歌单内歌曲搜索、分页浏览、直接播放与一键导入到我的歌单；本机歌单的新建、重命名、增删歌曲、删除都会自动重新发布到 Yao 网络 |
 | 电台 | 侧栏「电台」页内置约 100 个国内广播直播（央广 14 路、CRI、上海 / 北京 / 广东 / 江苏 / 浙江 / 山东 / 四川 / 东北 / 新疆等地方台及网络音乐台，共 30 个广播源）；支持关键词与类型 / 广播源筛选，点击电台直接收听，支持暂停 / 继续、底栏「直播」状态、单曲播放页电台信息与自动重连；MP3 / AAC 直连流与 HLS 流（内置 hls.js）均由本地服务代理并自动回退线路 |
 | 节点发现 | 同一局域网 mDNS 自动发现（与 yaod / yaoapp 共用 `_yao._udp.local`）；跨网络默认使用内置公网发现服务器（轻量 HTTP 登记 + STUN 公网 UDP 映射 + 定时拉取在线节点），也可改填自建服务器，并保留粘贴对方见面卡（`YAO1:...`）手动添加；取歌时同局域网在线节点优先于公网节点 |
 | 多语言与关于 | 支持简体中文 / English / 日本語 / 한국어 / Русский / Español；侧栏「关于」页展示版本号、运行平台、Go / SQLite 版本与技术栈，版本信息里的 `docs/HELP.md` 与 `docs/RELEASE_NOTES.md` 可直接点击打开内置使用帮助和版本更新日志弹窗，页面下方附有版权声明（尊重著作权、支持正版音乐） |
@@ -81,7 +81,7 @@
 1. 两台电脑（或同一台电脑开两个实例）都启动 MusicNet，确保在同一局域网 → 节点页会自动出现对方。
 2. 节点 A 搜索并播放一首歌 → 自动缓存到本地，约 1 秒后发布到 Yao 网络。
 3. 节点 B 搜索并点击播放**同一首歌** → 播放条徽标显示 `P2P · 节点名`，日志出现 `命中 P2P 节点 <id>`，取回后落本地缓存并自动加入做种。
-   - **共享歌单**：节点 A 在「列表」里新建或修改「我的列表」→ 自动发布歌单索引（独立于音频分段，约 1 秒内上线）；节点 B 打开侧栏「共享歌单」即可分页浏览、搜索所有在线节点公开的列表，点开可播放全部、逐首播放或「导入到我的列表」；对方列表变动后自动更新。
+   - **共享歌单**：节点 A 在「歌单」里新建或修改「我的歌单」→ 自动发布歌单索引（独立于音频分段，约 1 秒内上线）；节点 B 打开侧栏「共享歌单」即可分页浏览、搜索所有在线节点公开的歌单，点开可播放全部、逐首播放或「导入到我的歌单」；对方歌单变动后自动更新。
    - **跨源同曲命中**：即使 B 用的是另一个音源的条目（如 A 缓存的是酷我版、B 点的是咪咕/QQ 版），精确曲目键未命中时会按「归一化歌名完全相同 + 至少一位歌手一致 + 时长差 ≤ 5 秒（专辑一致优先）」在对端目录里找同一录音，校验哈希后取回并登记到 B 当前曲目键下（弹窗「跨源命中同曲缓存」）。
    - **本机同曲复用**：本机已缓存其它音源的同曲时，再播放新音源的同曲会直接复用同一份音频文件（内容寻址去重），不再重新下载。
 4. 跨网络时：默认使用内置公网发现服务器，无需填写；如需自建，可在节点页「公网发现服务器」改成自己的 `musicnet-discovery` 地址（或启动时加 `-discovery-url`），节点会自动登记并用 STUN 探测公网 UDP 地址；也可继续用「我的见面卡」手动发送给 B，B 粘贴到「添加节点」连接。
@@ -144,7 +144,7 @@ go mod tidy
 
 # 桌面版（Go 本地服务 + 系统浏览器/PWA，Windows GUI 子系统）
 $env:CGO_ENABLED = "0"
-go build -tags "desktop,production" -trimpath -ldflags "-H windowsgui -s -w -X main.version=0.1.92" -o musicnet.exe .
+go build -tags "desktop,production" -trimpath -ldflags "-H windowsgui -s -w -X main.version=0.1.93" -o musicnet.exe .
 
 # headless 版（浏览器访问 / 自动化测试）
 go build -o musicnet-cli.exe .
@@ -158,7 +158,7 @@ go build -trimpath -ldflags "-s -w" -o musicnet-discovery.exe .\cmd\musicnet-dis
 发行安装包使用 NSIS 制作（`installer/musicnet.nsi`），按当前用户安装到 `%LOCALAPPDATA%\Programs\MusicNet`，无需管理员权限，也不需要安装 WebView2 Runtime；安装包只包含 Go 核心 exe 与文档，离线即可完成安装。安装成功后创建开始菜单 / 桌面快捷方式与卸载项；首次启动会以独立应用窗口打开播放器，并可一键安装 PWA 独立窗口。
 
 ```powershell
-# 先按上面的发行参数构建到 release\MusicNet-Desktop-v0.1.92-windows-amd64\musicnet.exe
+# 先按上面的发行参数构建到 release\MusicNet-Desktop-v0.1.93-windows-amd64\musicnet.exe
 makensis installer\musicnet.nsi
 ```
 
@@ -213,8 +213,8 @@ makensis installer\musicnet.nsi
 | POST | `/api/cache/libraries/remove` | 从本地曲库列表移除一个文件夹 `{dir}` 并重新扫描（只移出索引，不删除原文件），返回 `{task, library_dirs}` |
 | POST | `/api/cache/scan` | 重新扫描所有已添加的本地曲库文件夹并发布，返回 `{task}` |
 | GET | `/api/cache/task` | 查询当前/最近一次缓存目录迁移或扫描任务进度 → `{task}` |
-| GET / POST | `/api/lists` | 我的列表：读取 / 新建（`{name}`、`{from_playlist: 歌单key}` 收藏歌单为列表、`{name, keys}`） |
-| GET / PATCH / DELETE | `/api/list/{key}` | 列表详情 `{list, tracks}` / 重命名 `{name}` / 删除列表 |
+| GET / POST | `/api/lists` | 我的歌单：读取 / 新建（`{name}`、`{from_playlist: 歌单key}` 收藏歌单为我的歌单、`{name, keys}`） |
+| GET / PATCH / DELETE | `/api/list/{key}` | 歌单详情 `{list, tracks}` / 重命名 `{name}` / 删除歌单 |
 | POST | `/api/list/{key}/items` | 加入歌曲 `{key}` 或 `{keys}` → `{list, added, skipped}` |
 | POST | `/api/list/{key}/remove` | 移出歌曲 `{key}` → `{list}` |
 | GET | `/api/p2p/status` | 节点状态 + 对端列表 + `contribution`（`total_calls / total_bytes / total_points / recent[] / rule`） |
@@ -225,14 +225,14 @@ makensis installer\musicnet.nsi
 | DELETE | `/api/p2p/peers/{id}` | 移除节点 |
 | POST | `/api/p2p/peers/{id}/refresh` | 强制刷新某节点的曲库索引 → `{tracks}` |
 | POST | `/api/p2p/publish` | 请求立即重新发布共享内容 |
-| GET | `/api/network/playlists?q=&node=&page=&page_size=&refresh=1` | 汇总所有在线节点公开分享的列表（分页；`q` 可按歌单名 / 节点名 / 歌单内歌曲筛选，`node` 只显示指定节点分享的歌单；`refresh=1` 忽略 20 秒缓存强制拉取） |
+| GET | `/api/network/playlists?q=&node=&page=&page_size=&refresh=1` | 汇总所有在线节点公开分享的歌单（分页；`q` 可按歌单名 / 节点名 / 歌单内歌曲筛选，`node` 只显示指定节点分享的歌单；`refresh=1` 忽略 20 秒缓存强制拉取） |
 | GET | `/api/network/playlist?node=&id=&refresh=1` | 某在线节点共享歌单详情与曲目（同时写入本地曲库快照，可直接播放） |
-| POST | `/api/network/playlists/import` | 把某在线节点的共享歌单导入为「我的列表」`{node, id, name?}` |
-| POST | `/api/import/playlist` | 统一导入在线歌单：粘贴网易云 / QQ / 酷狗 / 酷我 / 咪咕 / JOOX / Audius 的分享链接（自动识别音源）或指定平台 + 歌单 ID，导入为「我的列表」`{platform?, input, name?}`；同一歌单重复导入会更新已有列表 |
+| POST | `/api/network/playlists/import` | 把某在线节点的共享歌单导入为「我的歌单」`{node, id, name?}` |
+| POST | `/api/import/playlist` | 统一导入在线歌单：粘贴网易云 / QQ / 酷狗 / 酷我 / 咪咕 / JOOX / Audius 的分享链接（自动识别音源）或指定平台 + 歌单 ID，导入为「我的歌单」`{platform?, input, name?}`；同一歌单重复导入会更新已有歌单 |
 | GET | `/api/artist/links?name=` | 解析歌手主页链接（本地绑定 + MusicBrainz 官网 / 博客 / 社交 + 网易云歌手页，14 天本地缓存；失败来源 30 分钟后重试）→ `{artist, avatar, links[], updated_at}` |
 | POST | `/api/artist/links` | 为歌手绑定本机主页链接 `{name, url, label?}`（仅允许 http/https）→ `{artist, avatar, links[], updated_at}` |
 | GET | `/api/artist/activity?name=&refresh=0\|1` | 获取歌手近期全网动态（资讯 + 近期作品；30 分钟本地缓存，`refresh=1` 强制刷新，部分来源失败时 8 分钟后重试）→ `{name, avatar, news[], releases[], updated_at, partial?}` |
-| GET | `/api/activity/feed?refresh=0\|1` | 汇总收藏歌曲、我的列表、收藏歌单中所有歌手的近期动态（按出现歌曲数降序，最多 6 个歌手并发，复用 30 分钟动态缓存；后台预热中直接返回缓存快照）→ `{artists[{name, avatar, news[], releases[], updated_at, partial?, song_count}], total_artists, total_news, total_releases, updated_at, partial, refreshed_at, peers_shared?, warming?}` |
+| GET | `/api/activity/feed?refresh=0\|1` | 汇总收藏歌曲、我的歌单、收藏歌单中所有歌手的近期动态（按出现歌曲数降序，最多 6 个歌手并发，复用 30 分钟动态缓存；后台预热中直接返回缓存快照）→ `{artists[{name, avatar, news[], releases[], updated_at, partial?, song_count}], total_artists, total_news, total_releases, updated_at, partial, refreshed_at, peers_shared?, warming?}` |
 | GET | `/api/activity/feed/stream?refresh=0\|1` | 动态汇总的 NDJSON 流式版本：依次发送 `{type:"snapshot", snapshot:{...}}`（立即可用的本机缓存快照）、`{type:"artists", artists:[...], peers_shared}`（合并在线节点共享动态后变化的歌手）、`{type:"artist", artist:{...}}`（每抓完一位过期 / 缺失歌手，仅当资讯 / 作品内容相对已推送快照有新增或变化时才推送）与 `{type:"done", total_artists, total_news, total_releases, updated_at, partial, refreshed_at, peers_shared, warming}` |
 | GET | `/api/about` | 关于页信息：`name / version / go_version / os / arch / platform / wails_version / sqlite_version / help_file / changelog_file` |
 | GET | `/api/about/help` | 内置使用帮助 `{title, file, markdown}`（正文来自内嵌的 `docs/HELP.md`） |
