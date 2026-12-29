@@ -242,7 +242,9 @@ func (l *Library) UpsertPlaylists(pls []model.Playlist) error {
 		if _, err := l.db.Exec(`INSERT INTO playlists (key, source, playlist_id, name, cover, track_count, creator, description, raw, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(key) DO UPDATE SET
-	name=excluded.name, cover=excluded.cover, track_count=excluded.track_count, creator=excluded.creator,
+	name=excluded.name,
+	cover=CASE WHEN excluded.cover <> '' THEN excluded.cover ELSE playlists.cover END,
+	track_count=excluded.track_count, creator=excluded.creator,
 	description=excluded.description, raw=CASE WHEN excluded.raw <> '' THEN excluded.raw ELSE playlists.raw END,
 	updated_at=excluded.updated_at`,
 			p.Key, p.Source, p.ID, p.Name, p.Cover, p.TrackCount, p.Creator, p.Description, p.Raw, time.Now().UnixMilli()); err != nil {
@@ -252,15 +254,37 @@ ON CONFLICT(key) DO UPDATE SET
 	return nil
 }
 
-// GetPlaylist 按键取歌单（含收藏标记）。
+// GetPlaylist 按键取歌单（含收藏标记）。歌单封面缺失时用首首有封面的曲目兜底。
 func (l *Library) GetPlaylist(key string) (model.Playlist, bool) {
 	row := l.db.QueryRow(`SELECT `+playlistCols+` FROM playlists p LEFT JOIN playlist_favorites f ON f.playlist_key = p.key WHERE p.key = ?`, key)
 	p, err := scanPlaylist(row)
 	if err != nil {
 		return model.Playlist{}, false
 	}
+	l.fillPlaylistCover(&p)
 	return p, true
 }
+
+// fillPlaylistCover 在歌单没有封面时，从歌单曲目中取第一张非空封面并回写快照。
+func (l *Library) fillPlaylistCover(p *model.Playlist) {
+	if p == nil || strings.TrimSpace(p.Cover) != "" || p.Key == "" {
+		return
+	}
+	var cover string
+	if err := l.db.QueryRow(`SELECT t.cover FROM playlist_items i JOIN tracks t ON t.key = i.track_key
+WHERE i.playlist_key = ? AND t.cover <> '' ORDER BY i.pos LIMIT 1`, p.Key).Scan(&cover); err != nil {
+		return
+	}
+	cover = strings.TrimSpace(cover)
+	if cover == "" {
+		return
+	}
+	p.Cover = cover
+	_, _ = l.db.Exec(`UPDATE playlists SET cover = ? WHERE key = ? AND (cover IS NULL OR cover = '')`, cover, p.Key)
+}
+
+// FillPlaylistCover 为单条歌单补全缺失封面（供搜索接口对已有本地快照做兜底）。
+func (l *Library) FillPlaylistCover(p *model.Playlist) { l.fillPlaylistCover(p) }
 
 // ReplacePlaylistItems 用新的歌曲键列表整体替换歌单条目。
 func (l *Library) ReplacePlaylistItems(plKey string, tracks []model.Track) error {
@@ -280,8 +304,17 @@ func (l *Library) ReplacePlaylistItems(plKey string, tracks []model.Track) error
 		return err
 	}
 	defer stmt.Close()
+	cover := ""
 	for i, t := range tracks {
 		if _, err := stmt.Exec(plKey, i, t.Key); err != nil {
+			return err
+		}
+		if cover == "" && strings.TrimSpace(t.Cover) != "" {
+			cover = t.Cover
+		}
+	}
+	if cover != "" {
+		if _, err := tx.Exec(`UPDATE playlists SET cover = ? WHERE key = ? AND (cover IS NULL OR cover = '')`, cover, plKey); err != nil {
 			return err
 		}
 	}
@@ -327,13 +360,16 @@ func (l *Library) FavoritePlaylists() []model.Playlist {
 	if err != nil {
 		return []model.Playlist{}
 	}
-	defer rows.Close()
 	out := []model.Playlist{}
 	for rows.Next() {
 		if p, err := scanPlaylist(rows); err == nil {
 			p.Favorite = true
 			out = append(out, p)
 		}
+	}
+	rows.Close()
+	for i := range out {
+		l.fillPlaylistCover(&out[i])
 	}
 	return out
 }
@@ -443,33 +479,54 @@ func newListKey() string {
 	return fmt.Sprintf("local:%d%s", time.Now().UnixMilli(), hex.EncodeToString(b[:]))
 }
 
-// Lists 返回全部本机列表（最近更新在前）。
+func (l *Library) fillListCover(p *model.LocalList) {
+	if p == nil || strings.TrimSpace(p.Cover) != "" || p.Key == "" {
+		return
+	}
+	var cover string
+	if err := l.db.QueryRow(`SELECT t.cover FROM list_items i JOIN tracks t ON t.key = i.track_key
+WHERE i.list_key = ? AND t.cover <> '' ORDER BY i.pos LIMIT 1`, p.Key).Scan(&cover); err != nil {
+		return
+	}
+	cover = strings.TrimSpace(cover)
+	if cover == "" {
+		return
+	}
+	p.Cover = cover
+	_, _ = l.db.Exec(`UPDATE lists SET cover = ? WHERE key = ? AND (cover IS NULL OR cover = '')`, cover, p.Key)
+}
+
+// Lists 返回全部本机歌单（最近更新在前）。封面缺失时从歌单曲目里补全。
 func (l *Library) Lists() []model.LocalList {
 	rows, err := l.db.Query(`SELECT ` + listCols + ` FROM lists l ORDER BY l.updated_at DESC, l.created_at DESC`)
 	if err != nil {
 		return []model.LocalList{}
 	}
-	defer rows.Close()
 	out := []model.LocalList{}
 	for rows.Next() {
 		if p, err := scanList(rows); err == nil {
 			out = append(out, p)
 		}
 	}
+	rows.Close()
+	for i := range out {
+		l.fillListCover(&out[i])
+	}
 	return out
 }
 
-// GetList 按键取本机列表。
+// GetList 按键取本机歌单。
 func (l *Library) GetList(key string) (model.LocalList, bool) {
 	row := l.db.QueryRow(`SELECT `+listCols+` FROM lists l WHERE l.key = ?`, key)
 	p, err := scanList(row)
 	if err != nil {
 		return model.LocalList{}, false
 	}
+	l.fillListCover(&p)
 	return p, true
 }
 
-// FindListBySource 查找由某个在线歌单收藏而来的列表（用于去重）。
+// FindListBySource 查找由某个在线歌单收藏而来的歌单（用于去重）。
 func (l *Library) FindListBySource(sourceKey string) (model.LocalList, bool) {
 	if strings.TrimSpace(sourceKey) == "" {
 		return model.LocalList{}, false
@@ -479,6 +536,7 @@ func (l *Library) FindListBySource(sourceKey string) (model.LocalList, bool) {
 	if err != nil {
 		return model.LocalList{}, false
 	}
+	l.fillListCover(&p)
 	return p, true
 }
 

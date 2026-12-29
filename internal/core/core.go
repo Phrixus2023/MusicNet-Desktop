@@ -50,8 +50,17 @@ func localPlaylistsFunc(lib *library.Library) func() ([]p2p.SharedPlaylist, erro
 					Link: t.Link, Raw: t.Raw,
 				})
 			}
+			cover := l.Cover
+			if strings.TrimSpace(cover) == "" {
+				for _, t := range tracks {
+					if strings.TrimSpace(t.Cover) != "" {
+						cover = t.Cover
+						break
+					}
+				}
+			}
 			out = append(out, p2p.SharedPlaylist{
-				ID: l.Key, Name: l.Name, Cover: l.Cover, TrackCount: len(items), UpdatedAt: l.UpdatedAt, Tracks: tracks,
+				ID: l.Key, Name: l.Name, Cover: cover, TrackCount: len(items), UpdatedAt: l.UpdatedAt, Tracks: tracks,
 			})
 		}
 		return out, nil
@@ -72,7 +81,7 @@ type App struct {
 // Start 初始化数据目录、曲库、缓存、Yao 节点与 HTTP 服务。
 func Start(o Options) (*App, error) {
 	if o.Version == "" {
-		o.Version = "0.1.100"
+		o.Version = "0.1.101"
 	}
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}

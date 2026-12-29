@@ -1541,6 +1541,18 @@ type PlaylistNodeResult struct {
 	Err       string
 }
 
+func sharedPlaylistCover(cover string, tracks []SharedTrack) string {
+	if strings.TrimSpace(cover) != "" {
+		return cover
+	}
+	for _, t := range tracks {
+		if strings.TrimSpace(t.Cover) != "" {
+			return t.Cover
+		}
+	}
+	return ""
+}
+
 // RemotePlaylists 把该节点的共享歌单快照转成前端使用的摘要列表。
 func (r PlaylistNodeResult) RemotePlaylists() []RemotePlaylist {
 	out := make([]RemotePlaylist, 0, len(r.Playlists))
@@ -1556,7 +1568,7 @@ func (r PlaylistNodeResult) RemotePlaylists() []RemotePlaylist {
 			OwnerName:  owner,
 			ID:         pl.ID,
 			Name:       pl.Name,
-			Cover:      pl.Cover,
+			Cover:      sharedPlaylistCover(pl.Cover, tracks),
 			TrackCount: count,
 			UpdatedAt:  pl.UpdatedAt,
 			Preview:    playlistPreviewNames(tracks),
@@ -1590,7 +1602,7 @@ func playlistPreviewTracks(tracks []SharedTrack) []SharedTrack {
 		if strings.TrimSpace(t.Name) == "" {
 			continue
 		}
-		out = append(out, SharedTrack{Name: t.Name, Artist: t.Artist, Album: t.Album})
+		out = append(out, SharedTrack{Name: t.Name, Artist: t.Artist, Album: t.Album, Cover: t.Cover})
 	}
 	return out
 }
@@ -1721,7 +1733,7 @@ func (s *Service) PeerPlaylist(owner, listID string, force bool) (*RemotePlaylis
 			tracks = []SharedTrack{}
 		}
 		return &RemotePlaylist{
-			OwnerID: owner, OwnerName: owner, ID: pl.ID, Name: pl.Name, Cover: pl.Cover,
+			OwnerID: owner, OwnerName: owner, ID: pl.ID, Name: pl.Name, Cover: sharedPlaylistCover(pl.Cover, tracks),
 			TrackCount: len(tracks), UpdatedAt: pl.UpdatedAt, Preview: playlistPreviewNames(tracks), Tracks: tracks,
 		}, nil
 	}
@@ -2326,7 +2338,7 @@ func (s *Service) publishPlaylists(pub chunk.Publisher, owner string) (int, int,
 			tracks = []SharedTrack{}
 		}
 		detail := PlaylistDetail{
-			Version: 1, Node: owner, ID: pl.ID, Name: pl.Name, Cover: pl.Cover,
+			Version: 1, Node: owner, ID: pl.ID, Name: pl.Name, Cover: sharedPlaylistCover(pl.Cover, tracks),
 			UpdatedAt: pl.UpdatedAt, TrackCount: len(tracks), Tracks: tracks,
 		}
 		rawDetail, err := json.Marshal(detail)
@@ -2347,7 +2359,7 @@ func (s *Service) publishPlaylists(pub chunk.Publisher, owner string) (int, int,
 			return 0, 0, fmt.Errorf("发布共享歌单「%s」内容失败: %w", pl.Name, err)
 		}
 		summaries = append(summaries, SharedPlaylist{
-			ID: pl.ID, Name: pl.Name, Cover: pl.Cover, TrackCount: len(tracks), UpdatedAt: pl.UpdatedAt,
+			ID: pl.ID, Name: pl.Name, Cover: sharedPlaylistCover(pl.Cover, tracks), TrackCount: len(tracks), UpdatedAt: pl.UpdatedAt,
 			Tracks: playlistPreviewTracks(tracks), DetailHash: detailHash, DetailSize: int64(len(gzDetail)),
 		})
 	}

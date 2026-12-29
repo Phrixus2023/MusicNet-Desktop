@@ -598,8 +598,21 @@
 
   // ---------- 视图模板 ----------
 
-  function coverHtml(url, fallback = '♪') {
-    return `<div class="cover-wrap"><div class="cover-ph">${fallback}</div>${url ? `<img src="${esc(url)}" referrerpolicy="no-referrer" loading="lazy" onerror="this.remove()">` : ''}</div>`;
+  function coverFromTracks(tracks) {
+    if (!Array.isArray(tracks)) return '';
+    for (const t of tracks) {
+      const url = t && (t.cover || t.Cover);
+      if (url) return url;
+    }
+    return '';
+  }
+
+  function coverHtml(url, fallback = '♪', backup = '') {
+    const bk = backup && backup !== url ? ` data-fallback="${esc(backup)}"` : '';
+    const onerr = bk
+      ? `if(this.dataset.fallback){this.src=this.dataset.fallback;this.removeAttribute('data-fallback')}else{this.remove()}`
+      : `this.remove()`;
+    return `<div class="cover-wrap"><div class="cover-ph">${fallback}</div>${url ? `<img src="${esc(url)}" referrerpolicy="no-referrer" loading="lazy"${bk} onerror="${onerr}">` : ''}</div>`;
   }
 
   function heatMatchKey(name, artist) {
@@ -649,7 +662,7 @@
     const kindWord = p.kind === 'album' ? T('专辑') : T('歌单');
     const favTitle = p.favorite ? T('取消收藏{kind}', { kind: kindWord }) : T('收藏{kind}', { kind: kindWord });
     return `<div class="pl-card" data-act="open-playlist" data-key="${esc(p.key)}">
-      ${coverHtml(p.cover, p.kind === 'album' ? '◉' : '♫')}
+      ${coverHtml(p.cover || coverFromTracks(p.tracks), p.kind === 'album' ? '◉' : '♫')}
       <button class="icon-btn pl-fav ${p.favorite ? 'on' : ''}" data-act="fav-playlist" data-key="${esc(p.key)}" title="${favTitle}">${ICON.heart}</button>
       <div class="pl-name" title="${esc(p.name)}">${esc(p.name)}</div>
       <div class="pl-sub">${esc(lead)}${p.track_count ? (lead ? ' · ' : '') + T('{n} 首', { n: p.track_count }) : ''}</div>
@@ -691,7 +704,7 @@
     const count = T('{n} 首', { n: p.track_count || 0 });
     const tip = [p.name, owner, (p.preview || []).join(' / ')].filter(Boolean).join(' · ');
     return `<div class="pl-card" data-act="open-shared" data-node="${esc(p.owner_id)}" data-id="${esc(p.id)}" title="${esc(tip)}">
-      ${coverHtml(p.cover, '♫')}
+      ${coverHtml(p.cover || coverFromTracks(p.tracks), '♫')}
       <div class="pl-name">${esc(p.name)}</div>
       <div class="pl-sub shared-sub">
         <div class="shared-owner" title="${esc(T('节点 ID：{owner}', { owner }))}">${esc(owner)}</div>
@@ -815,7 +828,7 @@
     return `
       ${back}
       <div class="pl-hero">
-        ${coverHtml(p.cover, '♫')}
+        ${coverHtml(p.cover || coverFromTracks(d.tracks), '♫', coverFromTracks(d.tracks))}
         <div class="pl-hero-info">
           <div class="eyebrow">${T('共享歌单')}</div>
           <h2>${esc(p.name)}</h2>
@@ -1006,7 +1019,7 @@
     return `
       ${head}
       <div class="pl-hero">
-        ${coverHtml(p.cover, isAlbum ? '◉' : '♫')}
+        ${coverHtml(p.cover || coverFromTracks(pv.tracks), isAlbum ? '◉' : '♫', coverFromTracks(pv.tracks))}
         <div class="pl-hero-info">
           <div class="eyebrow">${kindLabel}</div>
           <h2>${esc(p.name)}</h2>
@@ -1022,7 +1035,7 @@
 
   function listCard(p) {
     return `<div class="pl-card" data-act="open-list" data-key="${esc(p.key)}">
-      ${coverHtml(p.cover, '☰')}
+      ${coverHtml(p.cover || coverFromTracks(p.tracks), '☰')}
       <div class="pl-name" title="${esc(p.name)}">${esc(p.name)}</div>
       <div class="pl-sub">${T('{n} 首', { n: p.track_count || 0 })}${p.source_key ? ' · ' + T('来自歌单') : ''}</div>
     </div>`;
@@ -1109,7 +1122,7 @@
     return `
       ${back}
       <div class="pl-hero">
-        ${coverHtml(p.cover, '☰')}
+        ${coverHtml(p.cover || coverFromTracks(lv.tracks), '☰', coverFromTracks(lv.tracks))}
         <div class="pl-hero-info">
           <div class="eyebrow">${T('歌单')}</div>
           <h2>${esc(p.name)}</h2>
@@ -6080,6 +6093,8 @@
     const initScan = S.status && S.status.cache && S.status.cache.scan;
     if (initScan && initScan.state === 'running') pollCacheTask(true);
     setInterval(async () => {
+      // 窗口最小化 / 被遮挡到不可见时跳过轮询与重绘，避免后台空转消耗 CPU 和网络。
+      if (document.hidden) return;
       await refreshStatus();
       if (S.view === 'p2p' || !S.p2p.status) await loadP2P();
       else if (S.view === 'update') { /* 更新页由自身轮询刷新 */ }

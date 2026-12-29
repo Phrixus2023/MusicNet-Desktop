@@ -188,3 +188,26 @@ func TestGzipAndPreviewHelpers(t *testing.T) {
 		}
 	}
 }
+
+func TestSharedPlaylistCoverFallbackToTrack(t *testing.T) {
+	if got := sharedPlaylistCover("", []SharedTrack{{Cover: ""}, {Cover: "https://img.example/a.jpg"}}); got != "https://img.example/a.jpg" {
+		t.Fatalf("sharedPlaylistCover = %q", got)
+	}
+	if got := sharedPlaylistCover("https://img.example/cover.jpg", []SharedTrack{{Cover: "https://img.example/a.jpg"}}); got != "https://img.example/cover.jpg" {
+		t.Fatalf("sharedPlaylistCover should keep playlist cover, got %q", got)
+	}
+	preview := playlistPreviewTracks([]SharedTrack{{Name: "一", Cover: "https://img.example/a.jpg"}})
+	if len(preview) != 1 || preview[0].Cover != "https://img.example/a.jpg" {
+		t.Fatalf("preview cover = %+v", preview)
+	}
+	res := PlaylistNodeResult{
+		OwnerID: "node",
+		Playlists: []SharedPlaylist{
+			{ID: "p1", Name: "旧共享歌单", Tracks: []SharedTrack{{Name: "一", Cover: "https://img.example/b.jpg"}}},
+		},
+	}
+	remote := res.RemotePlaylists()
+	if len(remote) != 1 || remote[0].Cover != "https://img.example/b.jpg" {
+		t.Fatalf("RemotePlaylists cover = %+v", remote)
+	}
+}

@@ -388,6 +388,9 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		if err := s.d.Lib.UpsertPlaylists(pls); err != nil {
 			s.d.Logf("[api] 保存歌单快照失败: %v", err)
 		}
+		for i := range pls {
+			s.d.Lib.FillPlaylistCover(&pls[i])
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"playlists": pls, "page": page, "has_more": hasMore})
 	default:
 		tracks, hasMore, err := s.d.Src.SearchPage(platform, q, page, pageSize)
@@ -438,10 +441,12 @@ func (s *Server) handlePlaylist(w http.ResponseWriter, r *http.Request) {
 				pl.TrackCount = len(fresh)
 				_ = s.d.Lib.UpsertPlaylists([]model.Playlist{pl})
 			}
+			s.d.Lib.FillPlaylistCover(&pl)
 			tracks = s.d.Lib.PlaylistItems(key)
 		}
 	}
 	s.decorateTracks(tracks)
+	s.d.Lib.FillPlaylistCover(&pl)
 	writeJSON(w, http.StatusOK, map[string]any{"playlist": pl, "tracks": tracks})
 }
 
@@ -582,6 +587,10 @@ func (s *Server) handleCreateList(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		tracks = items
+		if strings.TrimSpace(cover) == "" {
+			s.d.Lib.FillPlaylistCover(&pl)
+			cover = pl.Cover
+		}
 	} else {
 		for _, k := range body.Keys {
 			if t, ok := s.d.Lib.GetTrack(strings.TrimSpace(k)); ok {
@@ -1585,6 +1594,14 @@ func (s *Server) handleNetworkPlaylist(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "读取共享歌单失败: "+err.Error())
 		return
 	}
+	if strings.TrimSpace(rp.Cover) == "" {
+		for _, t := range rp.Tracks {
+			if strings.TrimSpace(t.Cover) != "" {
+				rp.Cover = t.Cover
+				break
+			}
+		}
+	}
 	tracks := sharedTrackModels(rp.Tracks)
 	if err := s.d.Lib.UpsertTracks(tracks); err != nil {
 		s.d.Logf("[network] 写入共享歌单曲目快照失败: %v", err)
@@ -1627,6 +1644,15 @@ func (s *Server) handleImportNetworkPlaylist(w http.ResponseWriter, r *http.Requ
 		writeErr(w, http.StatusNotFound, "读取共享歌单失败: "+err.Error())
 		return
 	}
+	cover := strings.TrimSpace(rp.Cover)
+	if cover == "" {
+		for _, t := range rp.Tracks {
+			if strings.TrimSpace(t.Cover) != "" {
+				cover = t.Cover
+				break
+			}
+		}
+	}
 	tracks := sharedTrackModels(rp.Tracks)
 	if len(tracks) == 0 {
 		writeErr(w, http.StatusBadRequest, "这个共享歌单是空的，无法导入")
@@ -1640,7 +1666,7 @@ func (s *Server) handleImportNetworkPlaylist(w http.ResponseWriter, r *http.Requ
 	if name == "" {
 		name = rp.Name
 	}
-	list, err := s.d.Lib.CreateList(name, rp.Cover, "net:"+rp.OwnerID+":"+rp.ID, tracks)
+	list, err := s.d.Lib.CreateList(name, cover, "net:"+rp.OwnerID+":"+rp.ID, tracks)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "导入歌单失败: "+err.Error())
 		return
