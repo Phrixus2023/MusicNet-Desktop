@@ -356,3 +356,89 @@ func TestUpdateShareIncludesLatestAndroidEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected android task restarted: %+v", st.Task)
 	}
 }
+
+// TestAndroidPlatformOnlySharedPackageDownload 验证 Android 节点只发布独立 :android 平台清单时，
+// 桌面端能后台发现、下载并校验 APK；复现旧版“清单发现到了但下载说版本不符”的问题。
+func TestAndroidPlatformOnlySharedPackageDownload(t *testing.T) {
+	srcDir := t.TempDir()
+	setup := filepath.Join(srcDir, "MusicNet-Desktop-v9.9.9-windows-amd64-Setup.exe")
+	if err := os.WriteFile(setup, []byte("fake-setup-binary"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MUSICNET_UPDATE_INSTALLER", setup)
+	t.Setenv("MUSICNET_UPDATE_ANDROID", "")
+	waitShared := func(svc *Service) UpdateStatus {
+		deadline := time.Now().Add(8 * time.Second)
+		var st UpdateStatus
+		for time.Now().Before(deadline) {
+			st = svc.UpdateStatus()
+			if st.Local != nil && !st.Publishing {
+				return st
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+		t.Fatalf("auto share not finished: %+v", st)
+		return st
+	}
+	phone := newUpdateTestService(t, "PhoneNode", "9.9.9")
+	st := waitShared(phone)
+	if st.Local == nil || st.Local.Android != nil {
+		t.Fatalf("phone desktop share should not carry nested android: %+v", st.Local)
+	}
+	apkData := []byte("platform-only-android-apk-binary")
+	apkSum := sha256.Sum256(apkData)
+	apkHash := hex.EncodeToString(apkSum[:])
+	owner := phone.identity.NodeIDHex()
+	phone.publishMu.Lock()
+	defer phone.publishMu.Unlock()
+	pub := &bridgePublisher{s: phone}
+	if err := phone.publishBlob(pub, owner, apkHash, "musicnet-android-0.1.99.apk", apkData, manifestTTL, nil); err != nil {
+		t.Fatalf("publish apk part: %v", err)
+	}
+	am := UpdateManifest{
+		Version: "0.1.99", Platform: "android", Node: owner,
+		FileName: "musicnet-android-0.1.99.apk", Size: int64(len(apkData)), Hash: apkHash,
+		PublishedAt: time.Now().UnixMilli(), Parts: []UpdatePart{{Hash: apkHash, Size: int64(len(apkData))}},
+	}
+	adata, err := json.Marshal(am)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asum := sha256.Sum256(adata)
+	amHash := hex.EncodeToString(asum[:])
+	if err := phone.publishBlob(pub, owner, amHash, "update.json", adata, manifestTTL, nil); err != nil {
+		t.Fatalf("publish platform android manifest: %v", err)
+	}
+	aptr, _ := json.Marshal(catalogPointer{Node: owner, Hash: amHash, Size: int64(len(adata)), UpdatedAt: am.PublishedAt})
+	if _, err := pub.Publish(updateKeyFor(owner, "android"), aptr, manifestTTL); err != nil {
+		t.Fatalf("publish platform android pointer: %v", err)
+	}
+
+	desktop := newUpdateTestService(t, "DesktopNode", "9.9.9")
+	waitShared(desktop)
+	if _, err := desktop.AddPeerCard(phone.Status().Card); err != nil {
+		t.Fatalf("add phone peer: %v", err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	var dst UpdateStatus
+	for time.Now().Before(deadline) {
+		dst = desktop.UpdateStatus()
+		if dst.AndroidAvailable != nil && dst.AndroidAvailable.Version == "0.1.99" && dst.Task != nil && (dst.Task.State == "ready" || dst.Task.State == "error") {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if dst.AndroidAvailable == nil || dst.AndroidAvailable.Version != "0.1.99" || dst.AndroidAvailable.Hash != apkHash {
+		t.Fatalf("platform android not discovered: %+v", dst.AndroidAvailable)
+	}
+	if dst.Task == nil || dst.Task.Kind != "android" || dst.Task.State != "ready" {
+		t.Fatalf("platform android download task = %+v", dst.Task)
+	}
+	got, err := os.ReadFile(dst.Task.Path)
+	if err != nil {
+		t.Fatalf("read downloaded platform apk: %v", err)
+	}
+	if string(got) != string(apkData) {
+		t.Fatalf("downloaded platform apk mismatch: %q", got)
+	}
+}

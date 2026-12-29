@@ -884,6 +884,8 @@ body[data-skin="smooth"] .feed-item-main:hover .feed-item-title { color: #a9fff0
 .cache-task.error .cache-task-line::before { content: "!"; flex: none; width: 15px; height: 15px; display: grid; place-items: center; border-radius: 50%; background: rgba(255, 107, 122, .18); font-size: 11px; font-weight: 700; }
 .cache-bar { height: 5px; margin-top: 8px; border-radius: 999px; background: #2b3247; overflow: hidden; }
 .cache-bar i { display: block; height: 100%; border-radius: 999px; background: var(--accent); transition: width .25s ease; }
+.android-upd-progress { height: 4px; margin: -3px 0 9px; border-radius: 999px; background: var(--line-soft); overflow: hidden; }
+.android-upd-progress i { display: block; height: 100%; border-radius: 999px; background: var(--accent); transition: width .25s ease; }
 .cache-spin { width: 12px; height: 12px; flex: none; border-radius: 50%; border: 2px solid rgba(61, 220, 151, .25); border-top-color: var(--accent); animation: cacheSpin .8s linear infinite; }
 @keyframes cacheSpin { to { transform: rotate(360deg); } }
 @media (max-width: 720px) {

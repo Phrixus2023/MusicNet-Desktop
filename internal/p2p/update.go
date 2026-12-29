@@ -1892,6 +1892,43 @@ func updateArtifactForJob(mf *UpdateManifest, kind string) *UpdateArtifact {
 	return &UpdateArtifact{Version: mf.Version, FileName: mf.FileName, Size: mf.Size, Hash: mf.Hash, Parts: mf.Parts}
 }
 
+// fetchArtifactForJob 按任务类型读取实际要下载的安装包信息。
+// 安卓任务既兼容旧桌面清单里的嵌套 android 字段，也支持 Android 节点的 :android 平台清单。
+func (s *Service) fetchArtifactForJob(peerID, kind string) (*UpdateArtifact, error) {
+	if kind != "android" {
+		mf, err := s.fetchUpdateManifest(peerID, true)
+		if err != nil {
+			return nil, err
+		}
+		art := updateArtifactForJob(mf, "windows")
+		if art == nil {
+			return nil, errors.New("节点未发布桌面版更新包")
+		}
+		art.Parts = append([]UpdatePart(nil), art.Parts...)
+		return art, nil
+	}
+	mf, oldErr := s.fetchUpdateManifest(peerID, true)
+	if oldErr == nil && mf != nil && mf.Android != nil && validUpdateArtifact(mf.Android) == nil {
+		art := *mf.Android
+		art.Parts = append([]UpdatePart(nil), mf.Android.Parts...)
+		return &art, nil
+	}
+	amf, platErr := s.fetchAndroidPlatformManifest(peerID, false)
+	if platErr == nil && amf != nil {
+		return &UpdateArtifact{
+			Version: amf.Version, FileName: amf.FileName, Size: amf.Size, Hash: amf.Hash,
+			Parts: append([]UpdatePart(nil), amf.Parts...),
+		}, nil
+	}
+	if oldErr == nil {
+		if platErr != nil {
+			return nil, platErr
+		}
+		return nil, errors.New("节点未共享安卓版安装包")
+	}
+	return nil, oldErr
+}
+
 type updateBlock struct {
 	partIdx int
 	offset  int64
@@ -1933,26 +1970,23 @@ func (s *Service) runUpdateDownload(job updateDownloadJob) {
 		})
 		s.cfg.Logf("[update] 下载%s v%s 失败: %v", kindLabel, job.Version, err)
 	}
-	// 1) 取并验证更新清单（优先从提供该版本的节点取）。
-	var mf *UpdateManifest
+	// 1) 取并验证更新清单（优先从提供该版本的节点取，安卓任务兼容独立 :android 平台清单）。
 	var artifact *UpdateArtifact
 	var lastErr error
 	for _, p := range job.Peers {
-		got, err := s.fetchUpdateManifest(p.ID, true)
+		art, err := s.fetchArtifactForJob(p.ID, job.Kind)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		art := updateArtifactForJob(got, job.Kind)
-		if art == nil || art.Version != job.Version || art.Hash != job.Hash {
+		if art.Version != job.Version || art.Hash != job.Hash {
 			lastErr = errors.New("节点提供的安装包版本与检查结果不符")
 			continue
 		}
-		mf = got
 		artifact = art
 		break
 	}
-	if mf == nil || artifact == nil {
+	if artifact == nil {
 		if lastErr == nil {
 			lastErr = errors.New("没有可用的更新提供节点")
 		}

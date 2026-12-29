@@ -2048,11 +2048,19 @@
       localHtml = `<div class="empty">${T('正在自动共享当前版本…')}</div>`;
     }
     const localAndroid = local && local.android;
+    const androidTask = st.task && st.task.kind === 'android' ? st.task : null;
     let androidLocalHtml = '';
     if (localAndroid) {
+      let androidProg = '';
+      if (androidTask && (androidTask.state === 'preparing' || androidTask.state === 'downloading' || androidTask.state === 'verifying')) {
+        const pct = Math.max(0, Math.min(100, Number(androidTask.percent) || 0));
+        const stateLabel = { preparing: T('准备中'), downloading: T('下载中'), verifying: T('校验中') }[androidTask.state] || androidTask.state;
+        const title = `${T('安卓版更新包')}${androidTask.version ? ' v' + androidTask.version : ''} · ${stateLabel} ${pct.toFixed(0)}%`;
+        androidProg = `<div class="android-upd-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct.toFixed(0)}" title="${esc(title)}"><i style="width:${pct}%"></i></div>`;
+      }
       androidLocalHtml = `
         <div class="card-row"><span>${T('安卓版共享包')}</span><span>v${esc(localAndroid.version)} · ${esc(localAndroid.file_name)}</span></div>
-        <div class="card-row"><span>${T('安卓版大小')}</span><span>${fmtBytes(localAndroid.size)} · ${T('{n} 段', { n: (localAndroid.parts || []).length })}</span></div>`;
+        <div class="card-row"><span>${T('安卓版大小')}</span><span>${fmtBytes(localAndroid.size)} · ${T('{n} 段', { n: (localAndroid.parts || []).length })}</span></div>${androidProg}`;
     }
     let publishProg = '';
     if (st.publishing) {
@@ -4978,14 +4986,17 @@
       S.upd.error = e.message;
     }
     updateUpdateBadge();
-    if (S.view === 'update') patchUpdateView();
+    if (S.view === 'update') {
+      patchUpdateView();
+      if (updTaskActive(S.upd.status) && !S.upd.polling) pollUpdate();
+    }
   }
 
   function updTaskActive(st) {
     if (!st) return false;
     if (st.publishing || st.checking) return true;
     const t = st.task;
-    return !!(t && t.kind !== 'android' && (t.state === 'preparing' || t.state === 'downloading' || t.state === 'verifying'));
+    return !!(t && (t.state === 'preparing' || t.state === 'downloading' || t.state === 'verifying'));
   }
 
   async function pollUpdate() {
@@ -5000,7 +5011,9 @@
         const st = S.upd.status || {};
         const ts = st.task ? st.task.state : null;
         if (lastTask && ts && ts !== lastTask) {
-          if (ts === 'ready') toast((st.task && st.task.kind === 'android') ? T('安卓安装包已下载并校验完成') : T('更新包已下载并校验完成'));
+          if (st.task && st.task.kind === 'android') {
+            // 安卓共享包完全后台静默同步，只在本机更新页显示小进度条，不弹提示。
+          } else if (ts === 'ready') toast(T('更新包已下载并校验完成'));
           else if (ts === 'error') toast(T('下载失败：{err}', { err: (st.task && st.task.error) || '' }));
         }
         if (lastPublishing === true && st.publishing === false) {
@@ -6084,7 +6097,7 @@
       maybePrefetchNowPlaying();
       if (S.view === 'history') { /* 不自动重绘，避免打断浏览 */ }
       if (S.view === 'shared' && S.shared.tab === 'now') loadNowPlaying(false);
-      if (S.view !== 'update') loadUpdate();
+      loadUpdate();
     }, 6000);
     const q = $('#q');
     if (q) q.focus();
