@@ -263,9 +263,6 @@ func TestUpdateShareIncludesLatestAndroidEndToEnd(t *testing.T) {
 		t.Fatalf("desktop is current, available = %+v, want nil", av)
 	}
 	st := svcB.UpdateStatus()
-	if st.AndroidAvailable != nil {
-		t.Fatalf("desktop check update should not expose android availability: %+v", st.AndroidAvailable)
-	}
 	rawStatus, err := json.Marshal(st)
 	if err != nil {
 		t.Fatalf("marshal update status: %v", err)
@@ -273,9 +270,15 @@ func TestUpdateShareIncludesLatestAndroidEndToEnd(t *testing.T) {
 	if strings.Contains(string(rawStatus), "android_available") || strings.Contains(string(rawStatus), "安卓版") {
 		t.Fatalf("desktop update status json should not expose android: %s", rawStatus)
 	}
-	// 安卓共享包由后台静默同步：不影响桌面版检查结果，也不需要用户确认。
-	svcB.syncSharedAndroidPackage()
-	st = svcB.UpdateStatus()
+	// 安卓共享包由后台静默同步：发现节点时即触发，不影响桌面版检查结果，也不需要用户确认。
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		st = svcB.UpdateStatus()
+		if st.AndroidAvailable != nil && st.AndroidAvailable.Version == "0.1.97" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	if st.AndroidAvailable == nil || st.AndroidAvailable.Version != "0.1.97" {
 		t.Fatalf("android available missing: %+v", st.AndroidAvailable)
 	}
@@ -284,7 +287,7 @@ func TestUpdateShareIncludesLatestAndroidEndToEnd(t *testing.T) {
 		t.Fatalf("android artifact mismatch: %+v", st.AndroidAvailable)
 	}
 	// 后台同步发现更新安卓版后应自动下载，无需用户确认或显式点击下载。
-	deadline := time.Now().Add(20 * time.Second)
+	deadline = time.Now().Add(20 * time.Second)
 	var task *UpdateTask
 	for time.Now().Before(deadline) {
 		st = svcB.UpdateStatus()

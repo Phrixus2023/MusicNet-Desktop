@@ -205,22 +205,23 @@ type updateServeTarget struct {
 }
 
 type updateState struct {
-	mu               sync.Mutex
-	local            *UpdateLocalInfo
-	publishing       bool
-	pubDone          int
-	pubTotal         int
-	pubErr           string
-	lastPublished    int64
-	checking         bool
-	androidSyncing   bool
-	checkedAt        int64
-	checkErr         string
-	available        *UpdateAvailable
-	androidAvailable *UpdateAvailableArtifact
-	task             *UpdateTask
-	downloadBusy     bool
-	installPending   bool
+	mu                 sync.Mutex
+	local              *UpdateLocalInfo
+	publishing         bool
+	pubDone            int
+	pubTotal           int
+	pubErr             string
+	lastPublished      int64
+	checking           bool
+	androidSyncing     bool
+	lastAndroidTrigger int64
+	checkedAt          int64
+	checkErr           string
+	available          *UpdateAvailable
+	androidAvailable   *UpdateAvailableArtifact
+	task               *UpdateTask
+	downloadBusy       bool
+	installPending     bool
 }
 
 type updateManifestResult struct {
@@ -627,6 +628,7 @@ func (s *Service) startAutoUpdateCheck() {
 		case <-delay.C:
 		}
 		s.autoCheckUpdate()
+		s.triggerSharedAndroidSync()
 		tick := time.NewTicker(updateAutoCheckEvery)
 		defer tick.Stop()
 		for {
@@ -635,6 +637,7 @@ func (s *Service) startAutoUpdateCheck() {
 				return
 			case <-tick.C:
 				s.autoCheckUpdate()
+				s.triggerSharedAndroidSync()
 			}
 		}
 	}()
@@ -685,8 +688,6 @@ func (s *Service) autoCheckUpdate() {
 	if checking {
 		return
 	}
-	// 安卓共享包由后台静默同步，不参与桌面版的“检查更新”。
-	go s.syncSharedAndroidPackage()
 	// 后台查询失败时保留之前已发现的更新，避免网络瞬断让侧边栏提示闪烁消失；
 	// 如果能正常完成查询且没有更高版本，CheckUpdate 会把 available 清空。
 	if _, err := s.CheckUpdate(); err != nil && (prev != nil || prevAndroid != nil) {
@@ -1598,6 +1599,27 @@ func (s *Service) maybeAutoDownloadAndroid() {
 		return
 	}
 	s.cfg.Logf("[update] 发现最新安卓版 v%s，已在后台自动下载并准备更新共享包（无需确认）", ver)
+}
+
+// triggerSharedAndroidSync 在发现节点或后台定时器触发时启动安卓共享包静默同步。
+// 60 秒内只触发一次，避免发现服务每 30 秒轮询都重复读取清单；若当前正在下载桌面包则留到下次重试。
+func (s *Service) triggerSharedAndroidSync() {
+	if s == nil {
+		return
+	}
+	now := time.Now().UnixMilli()
+	s.upd.mu.Lock()
+	if s.upd.androidSyncing || s.upd.downloadBusy {
+		s.upd.mu.Unlock()
+		return
+	}
+	if s.upd.lastAndroidTrigger > 0 && now-s.upd.lastAndroidTrigger < 60_000 {
+		s.upd.mu.Unlock()
+		return
+	}
+	s.upd.lastAndroidTrigger = now
+	s.upd.mu.Unlock()
+	go s.syncSharedAndroidPackage()
 }
 
 // syncSharedAndroidPackage 在后台静默发现网络里最新的安卓共享包，并自动下载更新本机共享。
