@@ -311,7 +311,7 @@ func (s *Service) ingestDiscoveryPeers(entries []discovery.PeerEntry) int {
 		}
 	}
 	if valid > 0 {
-		// 发现节点后尽快在后台静默同步安卓共享包，避免刚启动时后台检查更新还没等到节点会话就绪而拖到 15 分钟后。
+		// 发现节点后尽快在后台静默同步安卓共享包；按 60 秒节流，不阻塞发现流程。
 		s.triggerSharedAndroidSync()
 	}
 	return valid

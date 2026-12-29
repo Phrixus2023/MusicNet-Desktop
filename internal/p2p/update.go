@@ -46,6 +46,9 @@ const (
 )
 
 func updateKey(node string) string { return updateKeyPrefix + node }
+func updateKeyFor(node, platform string) string {
+	return updateKeyPrefix + node + ":" + platform
+}
 
 // UpdatePart 是更新包的一个逻辑分段（≤16MB）的内容承诺。
 type UpdatePart struct {
@@ -69,6 +72,7 @@ type UpdateArtifact struct {
 // UpdateManifest 是更新包的签名总清单（放在 chunk 内容寻址层，由发布节点签名）。
 type UpdateManifest struct {
 	Version     string          `json:"version"`
+	Platform    string          `json:"platform,omitempty"`
 	Node        string          `json:"node"`
 	FileName    string          `json:"file_name"`
 	Size        int64           `json:"size"`
@@ -205,30 +209,33 @@ type updateServeTarget struct {
 }
 
 type updateState struct {
-	mu                 sync.Mutex
-	local              *UpdateLocalInfo
-	publishing         bool
-	pubDone            int
-	pubTotal           int
-	pubErr             string
-	lastPublished      int64
-	checking           bool
-	androidSyncing     bool
-	lastAndroidTrigger int64
-	checkedAt          int64
-	checkErr           string
-	available          *UpdateAvailable
-	androidAvailable   *UpdateAvailableArtifact
-	task               *UpdateTask
-	downloadBusy       bool
-	installPending     bool
+	mu                    sync.Mutex
+	local                 *UpdateLocalInfo
+	publishing            bool
+	pubDone               int
+	pubTotal              int
+	pubErr                string
+	lastPublished         int64
+	checking              bool
+	androidSyncing        bool
+	androidTriggerPending bool
+	lastAndroidTrigger    int64
+	checkedAt             int64
+	checkErr              string
+	available             *UpdateAvailable
+	androidAvailable      *UpdateAvailableArtifact
+	task                  *UpdateTask
+	downloadBusy          bool
+	installPending        bool
 }
 
 type updateManifestResult struct {
-	peerID string
-	name   string
-	mf     *UpdateManifest
-	err    error
+	peerID     string
+	name       string
+	mf         *UpdateManifest
+	androidMf  *UpdateManifest
+	err        error
+	androidErr error
 }
 
 type updateHistoryFile struct {
@@ -895,13 +902,15 @@ func (s *Service) autoShareSelf() {
 		return
 	}
 	totalParts := len(parts)
+	metaCount := 1
 	if android != nil {
 		totalParts += len(android.Parts)
+		metaCount = 2
 	}
 	s.upd.mu.Lock()
 	s.upd.local = info
 	s.upd.pubDone = 0
-	s.upd.pubTotal = totalParts + 1
+	s.upd.pubTotal = totalParts + metaCount
 	s.upd.mu.Unlock()
 	if err := s.publishUpdateNetwork(info); err != nil {
 		fail(fmt.Errorf("发布当前版本失败: %w", err))
@@ -917,6 +926,8 @@ func (s *Service) autoShareSelf() {
 	} else {
 		s.cfg.Logf("[update] 已自动共享当前版本 v%s（%.1f MB，%d 段，更新包 %s）", info.Version, float64(info.Size)/(1<<20), len(info.Parts), info.FileName)
 	}
+	// 本地共享包已就绪，立即检查网络里是否有更新的安卓包（启动早期可能已经发现节点，但当时本地包还没发布完成）。
+	s.triggerSharedAndroidSyncNow()
 }
 
 // promoteDownloadedAndroid 把本节点刚下载并校验通过的最新安卓包加入本机共享。
@@ -1014,7 +1025,7 @@ func (s *Service) promoteDownloadedAndroid(artifact *UpdateArtifact, srcPath str
 	s.upd.local = &info
 	s.upd.publishing = true
 	s.upd.pubDone = 0
-	s.upd.pubTotal = len(info.Parts) + len(newArt.Parts) + 1
+	s.upd.pubTotal = len(info.Parts) + len(newArt.Parts) + 2
 	s.upd.pubErr = ""
 	s.upd.mu.Unlock()
 
@@ -1209,11 +1220,37 @@ func (s *Service) publishUpdateNetwork(info *UpdateLocalInfo) error {
 	if _, err := pub.Publish(updateKey(owner), ptr, manifestTTL); err != nil {
 		return fmt.Errorf("发布更新指针失败: %w", err)
 	}
+	metaCount := 1
+	if manifest.Android != nil {
+		// 同时按新协议发布独立安卓平台清单与 musicnet:update:<node>:android 指针，
+		// 让 Android 节点和新版客户端能直接读取这份 APK；旧单指针里的 android 字段继续保留兼容旧客户端。
+		am := UpdateManifest{
+			Version: manifest.Android.Version, Platform: "android", Node: owner,
+			FileName: manifest.Android.FileName, Size: manifest.Android.Size, Hash: manifest.Android.Hash,
+			Notes: info.Notes, PublishedAt: info.PublishedAt, Parts: manifest.Android.Parts,
+		}
+		adata, err := json.Marshal(am)
+		if err != nil {
+			return err
+		}
+		asum := sha256.Sum256(adata)
+		ahash := hex.EncodeToString(asum[:])
+		if err := s.publishBlob(pub, owner, ahash, "update.json", adata, manifestTTL, func(man *chunk.Manifest) {
+			register(man, manifest.Android.Version, false)
+		}); err != nil {
+			return fmt.Errorf("发布安卓版更新清单失败: %w", err)
+		}
+		aptr, _ := json.Marshal(catalogPointer{Node: owner, Hash: ahash, Size: int64(len(adata)), UpdatedAt: info.PublishedAt})
+		if _, err := pub.Publish(updateKeyFor(owner, "android"), aptr, manifestTTL); err != nil {
+			return fmt.Errorf("发布安卓版更新指针失败: %w", err)
+		}
+		metaCount = 2
+	}
 	s.updateServeMu.Lock()
 	s.updateServeKeys = serve
 	s.updateServeMu.Unlock()
 	s.upd.mu.Lock()
-	s.upd.pubDone = totalParts + 1
+	s.upd.pubDone = totalParts + metaCount
 	s.upd.mu.Unlock()
 	return nil
 }
@@ -1242,7 +1279,7 @@ func (s *Service) maybeRepublishUpdate() {
 	s.upd.pubDone = 0
 	s.upd.pubTotal = len(meta.Parts) + 1
 	if meta.Android != nil {
-		s.upd.pubTotal += len(meta.Android.Parts)
+		s.upd.pubTotal += len(meta.Android.Parts) + 1
 	}
 	s.upd.pubErr = ""
 	s.upd.mu.Unlock()
@@ -1334,8 +1371,26 @@ func validUpdateManifest(peerID string, m *UpdateManifest) error {
 	return nil
 }
 
-// fetchUpdateManifest 从指定节点取回并校验其更新清单。
-func (s *Service) fetchUpdateManifest(peerID string, dial bool) (*UpdateManifest, error) {
+// validAndroidPlatformManifest 校验安卓节点发布的独立安卓平台清单。
+// Android 端使用 musicnet:update:<node>:android 指针，清单顶层字段就是当前 APK 的信息。
+func validAndroidPlatformManifest(peerID string, m *UpdateManifest) error {
+	if m == nil {
+		return errors.New("安卓更新清单为空")
+	}
+	if m.Node != peerID {
+		return errors.New("安卓更新清单归属不符")
+	}
+	if !strings.EqualFold(strings.TrimSpace(m.Platform), "android") {
+		return errors.New("更新清单平台不是安卓")
+	}
+	return validUpdateArtifact(&UpdateArtifact{
+		Version: m.Version, FileName: m.FileName, Size: m.Size, Hash: m.Hash, Parts: m.Parts,
+	})
+}
+
+// fetchUpdateManifestFor 按指定 P2P 指针键读取并校验清单。
+// platform 为空表示旧版单指针桌面清单；platform=="android" 表示独立安卓平台清单。
+func (s *Service) fetchUpdateManifestFor(peerID, key, platform string, dial bool) (*UpdateManifest, error) {
 	card := s.peerCard(peerID)
 	if card == nil {
 		return nil, errors.New("缺少该节点见面卡")
@@ -1356,7 +1411,7 @@ func (s *Service) fetchUpdateManifest(peerID string, dial bool) (*UpdateManifest
 			}
 		}
 	}
-	rawPtr, err := s.fetchKeyFor(peerID, true)(updateKey(peerID))
+	rawPtr, err := s.fetchKeyFor(peerID, true)(key)
 	if err != nil {
 		// 对端明确回复“没有”才是尚未发布；网络/会话失败要作为错误返回，不能再伪装成未发布导致检查更新静默无提示。
 		if strings.Contains(err.Error(), "对端没有") {
@@ -1387,10 +1442,26 @@ func (s *Service) fetchUpdateManifest(peerID string, dial bool) (*UpdateManifest
 	if err := json.Unmarshal(data, &mf); err != nil {
 		return nil, errors.New("更新清单解析失败")
 	}
+	if platform == "android" {
+		if err := validAndroidPlatformManifest(peerID, &mf); err != nil {
+			return nil, err
+		}
+		return &mf, nil
+	}
 	if err := validUpdateManifest(peerID, &mf); err != nil {
 		return nil, err
 	}
 	return &mf, nil
+}
+
+// fetchUpdateManifest 从指定节点取回旧版单指针里的更新清单（桌面包，可能携带嵌套 android 字段）。
+func (s *Service) fetchUpdateManifest(peerID string, dial bool) (*UpdateManifest, error) {
+	return s.fetchUpdateManifestFor(peerID, updateKey(peerID), "", dial)
+}
+
+// fetchAndroidPlatformManifest 读取 Android 客户端发布的独立安卓平台更新清单（musicnet:update:<node>:android）。
+func (s *Service) fetchAndroidPlatformManifest(peerID string, dial bool) (*UpdateManifest, error) {
+	return s.fetchUpdateManifestFor(peerID, updateKeyFor(peerID, "android"), "android", dial)
 }
 
 // CheckUpdate 查询所有在线节点的更新包，返回高于当前版本的最新版本（没有则返回 nil）。
@@ -1602,28 +1673,41 @@ func (s *Service) maybeAutoDownloadAndroid() {
 }
 
 // triggerSharedAndroidSync 在发现节点或后台定时器触发时启动安卓共享包静默同步。
-// 60 秒内只触发一次，避免发现服务每 30 秒轮询都重复读取清单；若当前正在下载桌面包则留到下次重试。
+// 60 秒内只触发一次，避免发现服务每 30 秒轮询都重复读取清单。
 func (s *Service) triggerSharedAndroidSync() {
-	if s == nil {
+	s.triggerSharedAndroidSyncMode(false)
+}
+
+// triggerSharedAndroidSyncNow 在本地桌面共享包刚发布完成、局域网新节点出现或下载结束后立即同步，
+// 不受 60 秒节流限制；若当前正在同步或下载，会在结束后自动补跑一轮。
+func (s *Service) triggerSharedAndroidSyncNow() {
+	s.triggerSharedAndroidSyncMode(true)
+}
+
+func (s *Service) triggerSharedAndroidSyncMode(force bool) {
+	if s == nil || strings.TrimSpace(s.cfg.Version) == "" {
 		return
 	}
 	now := time.Now().UnixMilli()
 	s.upd.mu.Lock()
 	if s.upd.androidSyncing || s.upd.downloadBusy {
+		s.upd.androidTriggerPending = true
 		s.upd.mu.Unlock()
 		return
 	}
-	if s.upd.lastAndroidTrigger > 0 && now-s.upd.lastAndroidTrigger < 60_000 {
+	if !force && s.upd.lastAndroidTrigger > 0 && now-s.upd.lastAndroidTrigger < 60_000 {
 		s.upd.mu.Unlock()
 		return
 	}
 	s.upd.lastAndroidTrigger = now
+	s.upd.androidTriggerPending = false
 	s.upd.mu.Unlock()
 	go s.syncSharedAndroidPackage()
 }
 
 // syncSharedAndroidPackage 在后台静默发现网络里最新的安卓共享包，并自动下载更新本机共享。
-// 它不参与桌面版检查更新，也不向更新页暴露安卓可用状态或进度。
+// 同时兼容两类来源：旧桌面清单里的嵌套 android 字段，以及 Android 节点独立发布的
+// musicnet:update:<node>:android 平台清单。它不参与桌面版检查更新，也不向更新页暴露安卓可用状态或进度。
 func (s *Service) syncSharedAndroidPackage() {
 	if s == nil {
 		return
@@ -1636,9 +1720,18 @@ func (s *Service) syncSharedAndroidPackage() {
 	s.upd.androidSyncing = true
 	s.upd.mu.Unlock()
 	defer func() {
+		rerun := false
 		s.upd.mu.Lock()
 		s.upd.androidSyncing = false
+		if s.upd.androidTriggerPending && !s.upd.downloadBusy {
+			s.upd.androidTriggerPending = false
+			s.upd.lastAndroidTrigger = time.Now().UnixMilli()
+			rerun = true
+		}
 		s.upd.mu.Unlock()
+		if rerun {
+			go s.syncSharedAndroidPackage()
+		}
 	}()
 
 	s.mu.Lock()
@@ -1650,6 +1743,10 @@ func (s *Service) syncSharedAndroidPackage() {
 	}
 	s.mu.Unlock()
 	if len(ids) == 0 {
+		// 尚无任何已发现节点时清掉节流时间，保证节点一出现就能立即触发同步。
+		s.upd.mu.Lock()
+		s.upd.lastAndroidTrigger = 0
+		s.upd.mu.Unlock()
 		return
 	}
 	resultsCh := make(chan updateManifestResult, len(ids))
@@ -1658,6 +1755,8 @@ func (s *Service) syncSharedAndroidPackage() {
 		go func() {
 			r := updateManifestResult{peerID: id, name: s.peerDisplayName(id)}
 			r.mf, r.err = s.fetchUpdateManifest(id, true)
+			// 第一次读取已建立/复用了会话，独立安卓平台清单直接走同一会话读取，不再重复拨号。
+			r.androidMf, r.androidErr = s.fetchAndroidPlatformManifest(id, false)
 			resultsCh <- r
 		}()
 	}
@@ -1674,42 +1773,58 @@ func (s *Service) syncSharedAndroidPackage() {
 			pending = 0
 		}
 	}
-	var androidCands []updateManifestResult
+	type androidCand struct {
+		peerID      string
+		name        string
+		art         *UpdateArtifact
+		publishedAt int64
+	}
+	var androidCands []androidCand
 	for _, r := range results {
 		if r.err == nil && r.mf != nil && r.mf.Android != nil && validUpdateArtifact(r.mf.Android) == nil {
-			androidCands = append(androidCands, r)
+			a := *r.mf.Android
+			a.Parts = append([]UpdatePart(nil), r.mf.Android.Parts...)
+			androidCands = append(androidCands, androidCand{peerID: r.peerID, name: r.name, art: &a, publishedAt: r.mf.PublishedAt})
+		}
+		if r.androidErr == nil && r.androidMf != nil && validAndroidPlatformManifest(r.peerID, r.androidMf) == nil {
+			a := &UpdateArtifact{
+				Version: r.androidMf.Version, FileName: r.androidMf.FileName, Size: r.androidMf.Size,
+				Hash: r.androidMf.Hash, Parts: append([]UpdatePart(nil), r.androidMf.Parts...),
+			}
+			androidCands = append(androidCands, androidCand{peerID: r.peerID, name: r.name, art: a, publishedAt: r.androidMf.PublishedAt})
 		}
 	}
 	var androidBest *UpdateAvailableArtifact
 	if len(androidCands) > 0 {
 		sort.SliceStable(androidCands, func(i, j int) bool {
-			a, b := androidCands[i].mf.Android, androidCands[j].mf.Android
+			a, b := androidCands[i].art, androidCands[j].art
 			if c := compareVersion(a.Version, b.Version); c != 0 {
 				return c > 0
 			}
-			if androidCands[i].mf.PublishedAt != androidCands[j].mf.PublishedAt {
-				return androidCands[i].mf.PublishedAt > androidCands[j].mf.PublishedAt
+			if androidCands[i].publishedAt != androidCands[j].publishedAt {
+				return androidCands[i].publishedAt > androidCands[j].publishedAt
 			}
 			return androidCands[i].peerID < androidCands[j].peerID
 		})
-		bestA := androidCands[0].mf.Android
-		peers := []UpdatePeerInfo{{ID: androidCands[0].peerID, Name: androidCands[0].name}}
-		seen := map[string]bool{androidCands[0].peerID: true}
-		for _, r := range androidCands[1:] {
-			if r.mf.Android.Version == bestA.Version && r.mf.Android.Hash == bestA.Hash && !seen[r.peerID] {
-				seen[r.peerID] = true
-				peers = append(peers, UpdatePeerInfo{ID: r.peerID, Name: r.name})
+		best := androidCands[0]
+		bestA := best.art
+		peers := []UpdatePeerInfo{{ID: best.peerID, Name: best.name}}
+		seen := map[string]bool{best.peerID: true}
+		for _, c := range androidCands[1:] {
+			if c.art.Version == bestA.Version && c.art.Hash == bestA.Hash && !seen[c.peerID] {
+				seen[c.peerID] = true
+				peers = append(peers, UpdatePeerInfo{ID: c.peerID, Name: c.name})
 			}
 		}
-		pubName := androidCands[0].name
+		pubName := best.name
 		if pubName == "" {
-			pubName = "节点 " + shortID(androidCands[0].peerID)
+			pubName = "节点 " + shortID(best.peerID)
 		}
 		a := *bestA
 		a.Parts = append([]UpdatePart(nil), bestA.Parts...)
 		a.Path = ""
 		androidBest = &UpdateAvailableArtifact{
-			UpdateArtifact: a, PublisherID: androidCands[0].peerID, PublisherName: pubName, Peers: peers,
+			UpdateArtifact: a, PublisherID: best.peerID, PublisherName: pubName, Peers: peers,
 		}
 	}
 	s.upd.mu.Lock()
@@ -2200,7 +2315,7 @@ func (s *Service) runUpdateDownload(job updateDownloadJob) {
 		s.promoteDownloadedAndroid(&art, finalPath)
 	} else {
 		// 桌面版更新下载期间若发现了新版安卓共享包，等当前任务结束后继续后台静默处理。
-		go s.syncSharedAndroidPackage()
+		s.triggerSharedAndroidSyncNow()
 	}
 }
 

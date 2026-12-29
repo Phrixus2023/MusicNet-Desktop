@@ -254,6 +254,14 @@ func TestUpdateShareIncludesLatestAndroidEndToEnd(t *testing.T) {
 		t.Fatalf("peer %s not discovered; peers=%+v", want, svc.Peers())
 	}
 	waitPeerID(svcB, svcA.NodeID())
+	// 桌面节点同时按新协议发布独立安卓平台清单，供 Android 节点/新客户端通过 :android 指针直接读取。
+	amf, err := svcB.fetchAndroidPlatformManifest(svcA.NodeID(), true)
+	if err != nil {
+		t.Fatalf("fetch platform android manifest: %v", err)
+	}
+	if amf.Platform != "android" || amf.Version != "0.1.97" || amf.FileName != "musicnet-android-0.1.97.apk" {
+		t.Fatalf("platform android manifest = %+v", amf)
+	}
 
 	av, err := svcB.CheckUpdate()
 	if err != nil {

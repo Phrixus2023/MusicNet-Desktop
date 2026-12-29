@@ -907,6 +907,7 @@ func (s *Service) fetchPeerCard(id string) {
 	if pid == id && s.node.SessionState(id) == "alive" {
 		s.touchPeer(id)
 	}
+	s.triggerSharedAndroidSync()
 }
 
 // addPeer 登记或更新一个已知节点，返回 node_id。
@@ -1044,6 +1045,8 @@ func (s *Service) connect(id string) {
 	s.mu.Unlock()
 	if err == nil {
 		s.touchPeer(id)
+		// 新建立/恢复的节点会话可能刚带来更新的安卓共享包，会话就绪后立即检查一次。
+		s.triggerSharedAndroidSyncNow()
 	}
 }
 
@@ -1109,6 +1112,7 @@ func (s *Service) browseOnce() {
 		return
 	}
 	self := s.identity.NodeIDHex()
+	discovered := false
 	for _, d := range found {
 		if d.Instance == self {
 			continue
@@ -1124,7 +1128,13 @@ func (s *Service) browseOnce() {
 			continue
 		}
 		id := s.addPeer(card, "mdns")
-		go s.connect(id)
+		discovered = true
+		if s.node.SessionState(id) != "alive" {
+			go s.connect(id)
+		}
+	}
+	if discovered {
+		s.triggerSharedAndroidSync()
 	}
 }
 
