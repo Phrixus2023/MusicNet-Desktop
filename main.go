@@ -22,7 +22,7 @@ import (
 )
 
 // version 可在构建时通过 -ldflags "-X main.version=x.y.z" 注入，或直接修改此处。
-var version = "0.1.99"
+var version = "0.1.100"
 
 func main() {
 	// 自动更新助手模式：复用当前 exe 等待旧进程退出并运行安装包，不启动任何服务。

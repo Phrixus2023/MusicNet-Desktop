@@ -85,6 +85,44 @@ func classifyCardEndpointsWithNets(addrs []string, nets []*net.IPNet) []dialEndp
 	return append(local, remote...)
 }
 
+func parseRemoteEndpointIP(raw string) net.IP {
+	host, _, err := meeting.ParseEndpoint(strings.TrimSpace(raw))
+	if err != nil {
+		return nil
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
+		return nil
+	}
+	return ip
+}
+
+func cardHasRemoteIP(addrs []string, target net.IP) bool {
+	if target == nil {
+		return false
+	}
+	for _, raw := range addrs {
+		ip := parseRemoteEndpointIP(raw)
+		if ip != nil && ip.Equal(target) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) peerCardAddrs(id string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.peers[id]
+	if p == nil {
+		return nil
+	}
+	if p.card != nil {
+		return append([]string(nil), p.card.Addrs...)
+	}
+	return append([]string(nil), p.addrs...)
+}
+
 func cardHasLocalEndpointWithNets(addrs []string, nets []*net.IPNet) bool {
 	for _, raw := range addrs {
 		host, _, err := meeting.ParseEndpoint(strings.TrimSpace(raw))

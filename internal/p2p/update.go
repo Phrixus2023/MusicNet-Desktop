@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -1936,9 +1937,79 @@ type updateBlock struct {
 	hash    string
 }
 
+const (
+	updatePeerPriorityLAN     = 0 // 见面卡含本机同网段地址，真正局域网直连
+	updatePeerPrioritySameWAN = 1 // 同一公网出口（典型是同局域网但卡片没带内网地址，走 NAT 回环）
+	updatePeerPriorityDirect  = 2 // 其他公网直连节点
+	updatePeerPriorityRelay   = 3 // 中继节点
+)
+
 type updateProvider struct {
-	peer  UpdatePeerInfo
-	chunk map[int]*chunk.Manifest // part index → manifest signed by this peer
+	peer     UpdatePeerInfo
+	chunk    map[int]*chunk.Manifest // part index → manifest signed by this peer
+	priority int
+	sem      chan struct{} // 非局域网提供节点的并发上限，避免多路 32KB 突发打崩慢速链路
+}
+
+func updatePeerPriorityLabel(p int) string {
+	switch p {
+	case updatePeerPriorityLAN:
+		return "局域网"
+	case updatePeerPrioritySameWAN:
+		return "同网直连"
+	case updatePeerPriorityDirect:
+		return "公网直连"
+	default:
+		return "中继"
+	}
+}
+
+func (s *Service) lastConnRoute(peerID string) string {
+	s.connMu.Lock()
+	defer s.connMu.Unlock()
+	for i := len(s.connLog) - 1; i >= 0; i-- {
+		if s.connLog[i].PeerID == peerID {
+			return s.connLog[i].Route
+		}
+	}
+	return ""
+}
+
+// updatePeerPriority 评估下载源优先级：同局域网 > 同一公网出口 > 其他公网直连 > 中继。
+// 同一公网出口的判断用于手机端尚未在见面卡写内网地址时，仍能优先走手机而不是公网种子兜底。
+func (s *Service) updatePeerPriority(peerID string, localNets []*net.IPNet, localWAN net.IP) int {
+	if s.peerLANReachable(peerID, localNets) {
+		return updatePeerPriorityLAN
+	}
+	if cardHasRemoteIP(s.peerCardAddrs(peerID), localWAN) {
+		return updatePeerPrioritySameWAN
+	}
+	if s.lastConnRoute(peerID) == "relay" {
+		return updatePeerPriorityRelay
+	}
+	return updatePeerPriorityDirect
+}
+
+func (p *updateProvider) maxConcurrent() int {
+	if p.priority <= updatePeerPriorityLAN {
+		return 0 // 局域网节点不额外限流，由全局 worker 数控制
+	}
+	if p.priority == updatePeerPrioritySameWAN {
+		return 4 // NAT 回环路径给 4 路并发，既提速又避免一次打满 Wi-Fi 突发
+	}
+	return 1 // 公网直连/中继（典型是 1Mbps 种子）单路顺序拉取最稳
+}
+
+func (p *updateProvider) acquire(ctx context.Context) (func(), bool) {
+	if p.sem == nil {
+		return func() {}, true
+	}
+	select {
+	case p.sem <- struct{}{}:
+		return func() { <-p.sem }, true
+	case <-ctx.Done():
+		return nil, false
+	}
 }
 
 func (s *Service) runUpdateDownload(job updateDownloadJob) {
@@ -1995,16 +2066,44 @@ func (s *Service) runUpdateDownload(job updateDownloadJob) {
 	}
 	parts := artifact.Parts
 	// 2) 收集每个分段的可用提供节点及其分段清单。
+	localNets := localSubnetSet()
+	_, _, _, _, _, discoveryPublicAddr := s.discoveryState()
+	localWAN := parseRemoteEndpointIP(discoveryPublicAddr)
 	providerMap := map[string]*updateProvider{}
+	providers := make([]*updateProvider, 0, len(job.Peers))
+	seenProvider := map[string]bool{}
 	for _, p := range job.Peers {
-		providerMap[p.ID] = &updateProvider{peer: p, chunk: map[int]*chunk.Manifest{}}
+		if seenProvider[p.ID] {
+			continue
+		}
+		seenProvider[p.ID] = true
+		prio := s.updatePeerPriority(p.ID, localNets, localWAN)
+		prov := &updateProvider{peer: p, chunk: map[int]*chunk.Manifest{}, priority: prio}
+		if n := prov.maxConcurrent(); n > 0 {
+			prov.sem = make(chan struct{}, n)
+		}
+		providerMap[p.ID] = prov
+		providers = append(providers, prov)
+	}
+	sort.SliceStable(providers, func(i, j int) bool {
+		return providers[i].priority < providers[j].priority
+	})
+	if len(providers) > 0 {
+		order := make([]string, 0, len(providers))
+		for _, prov := range providers {
+			name := prov.peer.Name
+			if name == "" {
+				name = shortID(prov.peer.ID)
+			}
+			order = append(order, fmt.Sprintf("%s(%s)", name, updatePeerPriorityLabel(prov.priority)))
+		}
+		s.cfg.Logf("[update] 更新包下载源顺序: %s", strings.Join(order, " > "))
 	}
 	partProviders := make([][]*updateProvider, len(parts))
 	partManifests := make([]*chunk.Manifest, len(parts))
 	for i, part := range parts {
-		for _, p := range job.Peers {
-			prov := providerMap[p.ID]
-			man, err := s.fetchUpdatePartManifest(p.ID, part)
+		for _, prov := range providers {
+			man, err := s.fetchUpdatePartManifest(prov.peer.ID, part)
 			if err != nil {
 				continue
 			}
@@ -2162,11 +2261,31 @@ func (s *Service) runUpdateDownload(job updateDownloadJob) {
 	var wg sync.WaitGroup
 	blocksToFetch := pending
 	workers := updateDownloadWorkers
-	// 只有一个提供节点（典型是 1Mbps 的公网种子）时，多路并发 32KB 的 UDP RPC
+	// 只有公网/中继提供节点时（典型是 1Mbps 的公网种子），多路并发 32KB 的 UDP RPC
 	// 响应会形成大突发分片丢包，整块只能等超时重试，实测吞吐反而掉到十几 KB/s。
-	// 单路按块顺序拉取最稳，配合块级超时重试可跑满慢速链路。
-	if len(job.Peers) <= 1 && workers > 1 {
-		workers = 1
+	// 每个公网节点限制单路，worker 数也只开与最优公网节点数一致；局域网/同网节点存在时
+	// 才放开多路并发，把公网种子留给失败兜底。
+	bestPriority := updatePeerPriorityDirect
+	hasProvider := false
+	for _, prov := range providers {
+		if !hasProvider || prov.priority < bestPriority {
+			bestPriority = prov.priority
+			hasProvider = true
+		}
+	}
+	if !hasProvider || bestPriority >= updatePeerPriorityDirect {
+		bestCount := 0
+		for _, prov := range providers {
+			if prov.priority == bestPriority {
+				bestCount++
+			}
+		}
+		if bestCount < 1 {
+			bestCount = 1
+		}
+		if bestCount < workers {
+			workers = bestCount
+		}
 	}
 	if len(blocksToFetch) < workers {
 		workers = len(blocksToFetch)
@@ -2185,12 +2304,28 @@ func (s *Service) runUpdateDownload(job updateDownloadJob) {
 				}
 				b := blocksToFetch[idx]
 				provs := partProviders[b.partIdx]
-				start := (worker + idx) % len(provs)
+				// provs 已按优先级排序：正常情况下总是先找最优节点（局域网/同网），
+				// 只有它失败才按顺序回退到公网种子；同优先级有多个节点时再轮转分摊。
+				bestCount := 1
+				bestPrio := provs[0].priority
+				for bestCount < len(provs) && provs[bestCount].priority == bestPrio {
+					bestCount++
+				}
+				start := 0
+				if bestCount > 1 {
+					start = (worker + idx) % bestCount
+				}
 				var data []byte
 				var last error
 				for attempt := 0; attempt < len(provs); attempt++ {
 					prov := provs[(start+attempt)%len(provs)]
+					release, ok := prov.acquire(ctx)
+					if !ok {
+						last = ctx.Err()
+						break
+					}
 					v, err := s.fetchUpdateBlock(prov.peer.ID, b.hash)
+					release()
 					if err != nil {
 						last = err
 						continue
