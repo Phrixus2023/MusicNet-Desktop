@@ -227,6 +227,55 @@ func (s *Store) ReadPart(trackHash string, p Part) ([]byte, error) {
 	return buf, nil
 }
 
+// ReadPartAt 从某个音频分段中按需读取一段字节（供 P2P 按块从磁盘直出，避免把整段音频
+// 常驻内存）。off 是分段内偏移，n 是读取长度。
+func (s *Store) ReadPartAt(trackHash string, p Part, off int64, n int) ([]byte, error) {
+	if off < 0 || n <= 0 || off+int64(n) > p.Size {
+		return nil, fmt.Errorf("分段读取范围非法: %s", p.Path)
+	}
+	s.mu.Lock()
+	dir := s.Dir
+	ext, isExt := s.ext[trackHash]
+	s.mu.Unlock()
+	if !isExt {
+		f, err := os.Open(filepath.Join(dir, filepath.FromSlash(p.Path)))
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		buf := make([]byte, n)
+		if _, err := f.ReadAt(buf, off); err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		return buf, nil
+	}
+	idx, ok := partIndex(p.Path)
+	if !ok {
+		return nil, fmt.Errorf("分段路径非法: %s", p.Path)
+	}
+	f, err := os.Open(ext.Path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if st.Size() != ext.Size || st.ModTime().UnixMilli() != ext.MTime {
+		return nil, fmt.Errorf("本地曲库文件已变动，请重新扫描: %s", filepath.Base(ext.Path))
+	}
+	base := int64(idx) * PartSize
+	if base < 0 || base+p.Size > st.Size() || base+off+int64(n) > st.Size() {
+		return nil, fmt.Errorf("分段 %s 超出本地文件范围", p.Path)
+	}
+	buf := make([]byte, n)
+	if _, err := f.ReadAt(buf, base+off); err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	return buf, nil
+}
+
 // CopyManagedTo 把当前目录里托管缓存的音频分段（不含外部本地曲目）复制到目标目录，
 // 返回可以合并进目标 catalog 的条目。用于切换缓存目录时迁移已下载的缓存。
 func (s *Store) CopyManagedTo(dstDir string, progress func(done, total int, bytesDone, bytesTotal int64)) ([]Meta, error) {

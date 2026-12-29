@@ -353,6 +353,11 @@ type Service struct {
 	serveKeysMu sync.RWMutex
 	serveKeys   map[string]serveKeyTarget
 
+	// 音频分段分块按需从磁盘读取提供，不再整段放进 DHT 内存存储：
+	// 每个 chunk StoreKey → 缓存分段位置；避免音频缓存把进程内存顶到 2GB。
+	audioServeMu sync.RWMutex
+	audioServe   map[string]audioChunkRef
+
 	contribMu     sync.Mutex
 	contribFile   contribFile
 	contribPath   string
@@ -423,6 +428,83 @@ func (p *bridgePublisher) Fetch(key string) ([]byte, error) {
 	return p.s.br.Fetch(key, p.s.params)
 }
 
+// audioChunkRef 记录一个已发布的音频块在本地缓存分段里的位置。
+// DHT 只保存体积很小的清单；音频块收到 FindValue 时再按偏移从磁盘读 32KB。
+type audioChunkRef struct {
+	trackHash string
+	part      cache.Part
+	offset    int64
+	length    int
+	hash      string
+	target    serveKeyTarget
+}
+
+// audioDiskPublisher 发布音频分段时跳过块数据入库（块在磁盘上按需读取），
+// 只把清单等小对象写入 DHT 内存存储。
+type audioDiskPublisher struct {
+	base   *bridgePublisher
+	chunks map[string]audioChunkRef
+}
+
+func (p *audioDiskPublisher) Publish(key string, value []byte, ttl time.Duration) (int, error) {
+	if strings.HasPrefix(key, "chunk:") {
+		if _, ok := p.chunks[dht.StoreKey(key)]; !ok {
+			return 0, fmt.Errorf("未登记音频块: %s", key)
+		}
+		return 1, nil
+	}
+	return p.base.Publish(key, value, ttl)
+}
+
+func (p *audioDiskPublisher) Fetch(key string) ([]byte, error) { return p.base.Fetch(key) }
+
+func (s *Service) setAudioServeKeys(keys map[string]audioChunkRef) {
+	if s == nil {
+		return
+	}
+	s.audioServeMu.Lock()
+	s.audioServe = keys
+	s.audioServeMu.Unlock()
+}
+
+// handleLocalAudioFindValue 拦截其他节点对音频块的 FindValue，按需从磁盘读取并直接回包。
+// 返回 true 表示已处理（无论回包是否发送成功），消息不再交给 DHT 的通用处理。
+func (s *Service) handleLocalAudioFindValue(fromNode string, msg []byte) bool {
+	if s == nil || s.node == nil || s.cfg.Store == nil || s.br == nil {
+		return false
+	}
+	rpc, err := dht.UnmarshalRPC(msg)
+	if err != nil || rpc == nil || rpc.Type != dht.TypeFindValue || rpc.Target == "" {
+		return false
+	}
+	s.audioServeMu.RLock()
+	ref, ok := s.audioServe[rpc.Target]
+	s.audioServeMu.RUnlock()
+	if !ok {
+		return false
+	}
+	data, err := s.cfg.Store.ReadPartAt(ref.trackHash, ref.part, ref.offset, ref.length)
+	if err != nil || len(data) != ref.length {
+		return false
+	}
+	sum := sha256.Sum256(data)
+	if hex.EncodeToString(sum[:]) != ref.hash {
+		return false
+	}
+	resp := &dht.RPC{
+		Type: dht.TypeFindValue, From: s.br.SelfID, MsgID: rpc.MsgID,
+		Target: rpc.Target, Value: data,
+	}
+	raw, err := dht.MarshalRPC(resp)
+	if err != nil {
+		return false
+	}
+	if err := s.node.Send(fromNode, raw); err == nil {
+		s.noteServed(fromNode, ref.target, int64(len(data)))
+	}
+	return true
+}
+
 // New 启动 Yao 节点：监听 UDP、生成见面卡、接上 DHT 桥、开始 mDNS 发现与发布循环。
 func New(cfg Config, id *identity.Identity) (*Service, error) {
 	if cfg.Logf == nil {
@@ -468,7 +550,7 @@ func New(cfg Config, id *identity.Identity) (*Service, error) {
 
 	store := dht.NewStore()
 	store.SetMaxEntries(131072)
-	store.SetMaxBytes(2 << 30)
+	store.SetMaxBytes(512 << 20)
 	br := dht.NewBridge(id.NodeIDHex(), &nodeSender{n: n}, dht.NewTable(id.NodeID), store)
 
 	params := dht.DefaultLookupParams()
@@ -481,6 +563,7 @@ func New(cfg Config, id *identity.Identity) (*Service, error) {
 		node:             n,
 		br:               br,
 		store:            store,
+		audioServe:       map[string]audioChunkRef{},
 		params:           params,
 		cardText:         cardText,
 		peers:            map[string]*peerState{},
@@ -519,6 +602,9 @@ func New(cfg Config, id *identity.Identity) (*Service, error) {
 					go s.fetchPeerCard(ev.NodeID)
 				case "message":
 					br.Learn(ev.NodeID, ev.Addr)
+					if s.handleLocalAudioFindValue(ev.NodeID, ev.Message) {
+						continue
+					}
 					s.inspectServedMessage(ev.NodeID, ev.Message)
 					br.HandleMessage(ev.NodeID, ev.Message)
 				}
@@ -2519,8 +2605,9 @@ func (s *Service) PublishNow() error {
 		}
 	}
 
-	const publishWorkers = 6
+	const publishWorkers = 2
 	serveKeys := map[string]serveKeyTarget{}
+	audioServe := map[string]audioChunkRef{}
 	var resMu sync.Mutex
 	jobsCh := make(chan publishPart)
 	workerN := publishWorkers
@@ -2548,12 +2635,31 @@ func (s *Service) PublishNow() error {
 					continue
 				}
 				var localServe map[string]serveKeyTarget
-				if err := s.publishBlob(pub, owner, p.Hash, filepath.Base(p.Path), data, manifestTTL, func(man *chunk.Manifest) {
+				pendingAudio := make(map[string]audioChunkRef, 512)
+				audioPub := &audioDiskPublisher{base: pub, chunks: pendingAudio}
+				if err := s.publishBlob(audioPub, owner, p.Hash, filepath.Base(p.Path), data, manifestTTL, func(man *chunk.Manifest) {
 					// DHT 网络上 FindValue 的 Target 是 StoreKey(键) 的哈希，因此按同样方式登记。
 					localServe = make(map[string]serveKeyTarget, 1+len(man.Chunks))
 					localServe[dht.StoreKey(chunk.FileKey(man.FileID))] = job.target
-					for _, ch := range man.Chunks {
-						localServe[dht.StoreKey(chunk.ChunkKey(ch))] = job.target
+					bs := man.ChunkSize
+					if bs <= 0 {
+						bs = chunk.ChunkSize
+					}
+					for i, ch := range man.Chunks {
+						key := chunk.ChunkKey(ch)
+						localServe[dht.StoreKey(key)] = job.target
+						off := int64(i) * int64(bs)
+						length := len(data) - int(off)
+						if length > bs {
+							length = bs
+						}
+						if off < 0 || length <= 0 {
+							continue
+						}
+						pendingAudio[dht.StoreKey(key)] = audioChunkRef{
+							trackHash: job.trackHash, part: p, offset: off, length: length,
+							hash: ch, target: job.target,
+						}
 					}
 				}); err != nil {
 					resMu.Lock()
@@ -2564,6 +2670,9 @@ func (s *Service) PublishNow() error {
 				resMu.Lock()
 				for k, v := range localServe {
 					serveKeys[k] = v
+				}
+				for k, v := range pendingAudio {
+					audioServe[k] = v
 				}
 				blobs++
 				resMu.Unlock()
@@ -2577,6 +2686,7 @@ func (s *Service) PublishNow() error {
 	wg.Wait()
 	// 发布目录指针前先更新可计费键映射：对端看到目录后发起的取用都能被记到对应曲目。
 	s.setServeKeys(serveKeys)
+	s.setAudioServeKeys(audioServe)
 
 	// 2) 曲目索引本体（内容寻址）+ 3) 目录指针（小值，直接存 DHT）。
 	catSum := sha256.Sum256(catBytes)
