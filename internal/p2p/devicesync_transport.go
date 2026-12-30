@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"yaocore/node/chunk"
+	"musicnet/internal/hostcore/yaochunk"
 )
 
 // 设备同步快照通过 Yao P2P 的对象存储传输：

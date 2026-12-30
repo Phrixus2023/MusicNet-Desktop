@@ -13,6 +13,7 @@ const (
 	entityFavoriteTrack    = "favorite_track"
 	entityFavoritePlaylist = "favorite_playlist"
 	entityList             = "list"
+	entityHistory          = "history"
 	tombstoneMaxAgeDays    = 180
 )
 
@@ -46,11 +47,18 @@ type SyncTombstone struct {
 	DeletedAt int64  `json:"deleted_at"`
 }
 
+// SyncHistoryEntry 是跨设备同步的播放历史记录（同一曲目取较新的播放时间）。
+type SyncHistoryEntry struct {
+	Track    model.Track `json:"track"`
+	PlayedAt int64       `json:"played_at"`
+}
+
 // SyncState 是用于自有设备间同步的曲库状态快照。
 type SyncState struct {
 	FavoriteTracks    []SyncFavoriteTrack    `json:"favorite_tracks"`
 	FavoritePlaylists []SyncFavoritePlaylist `json:"favorite_playlists"`
 	Lists             []SyncList             `json:"lists"`
+	History           []SyncHistoryEntry     `json:"history,omitempty"`
 	Tombstones        []SyncTombstone        `json:"tombstones"`
 }
 
@@ -63,6 +71,7 @@ type SyncApplyResult struct {
 	RemovedFavoritePlaylists int  `json:"removed_favorite_playlists"`
 	ImportedLists            int  `json:"imported_lists"`
 	RemovedLists             int  `json:"removed_lists"`
+	MergedHistory            int  `json:"merged_history"`
 }
 
 type sqlQueryer interface {
@@ -170,6 +179,26 @@ func syncExportFrom(q sqlQueryer) (SyncState, error) {
 			st.Lists[i].Tracks = items
 		}
 	}
+
+	hrows, err := q.Query(`SELECT ` + trackCols + `, h.played_at FROM history h JOIN tracks t ON t.key = h.track_key
+LEFT JOIN favorites f ON f.track_key = t.key ORDER BY h.played_at DESC LIMIT 500`)
+	if err != nil {
+		return st, err
+	}
+	for hrows.Next() {
+		var t model.Track
+		var fav bool
+		var played int64
+		if err := hrows.Scan(&t.Key, &t.Source, &t.ID, &t.Name, &t.Artist, &t.Album, &t.Duration, &t.Cover, &t.Ext, &t.Bitrate, &t.Size, &t.Link, &t.Raw, &fav, &played); err != nil {
+			hrows.Close()
+			return st, err
+		}
+		t.Favorite = fav
+		if played > 0 {
+			st.History = append(st.History, SyncHistoryEntry{Track: t, PlayedAt: played})
+		}
+	}
+	hrows.Close()
 
 	trows, err := q.Query(`SELECT entity, key, deleted_at FROM sync_tombstones ORDER BY entity, key`)
 	if err != nil {
@@ -290,6 +319,12 @@ func (l *Library) ApplySyncState(remote SyncState) (SyncApplyResult, error) {
 				delete(localLists, key)
 				res.RemovedLists++
 			}
+		case entityHistory:
+			if key == "all" {
+				if _, err := tx.Exec(`DELETE FROM history WHERE played_at <= ?`, ts.DeletedAt); err != nil {
+					return res, err
+				}
+			}
 		}
 	}
 
@@ -404,6 +439,54 @@ ON CONFLICT(key) DO UPDATE SET name = excluded.name,
 			delete(tombs, tombKey(entityList, key))
 		}
 		res.ImportedLists++
+		res.Changed = true
+	}
+
+	// 4b) 合并播放历史：同一曲目取较新的播放时间；清空记录（history/all 墓碑）之前的条目不恢复。
+	clearAt := tombs[tombKey(entityHistory, "all")]
+	localHist := map[string]int64{}
+	hq, herr := tx.Query(`SELECT track_key, MAX(played_at) FROM history GROUP BY track_key`)
+	if herr != nil {
+		return res, herr
+	}
+	for hq.Next() {
+		var k string
+		var at int64
+		if hq.Scan(&k, &at) == nil {
+			localHist[k] = at
+		}
+	}
+	hq.Close()
+	merged := 0
+	for _, he := range remote.History {
+		t := he.Track
+		key := strings.TrimSpace(t.Key)
+		if key == "" || strings.TrimSpace(t.Name) == "" || he.PlayedAt <= 0 {
+			continue
+		}
+		if clearAt > 0 && he.PlayedAt <= clearAt {
+			continue
+		}
+		if cur, ok := localHist[key]; ok && cur >= he.PlayedAt {
+			continue
+		}
+		if err := upsertTracksTx(tx, []model.Track{t}); err != nil {
+			return res, err
+		}
+		if _, err := tx.Exec(`DELETE FROM history WHERE track_key = ?`, key); err != nil {
+			return res, err
+		}
+		if _, err := tx.Exec(`INSERT INTO history (track_key, played_at) VALUES (?, ?)`, key, he.PlayedAt); err != nil {
+			return res, err
+		}
+		localHist[key] = he.PlayedAt
+		merged++
+	}
+	if merged > 0 {
+		if _, err := tx.Exec(`DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY played_at DESC, id DESC LIMIT 500)`); err != nil {
+			return res, err
+		}
+		res.MergedHistory += merged
 		res.Changed = true
 	}
 

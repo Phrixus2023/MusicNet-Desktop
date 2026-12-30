@@ -4,7 +4,7 @@ import (
 	"net"
 	"testing"
 
-	"yaocore/node/meeting"
+	"musicnet/internal/hostcore/yaomeeting"
 )
 
 func TestUpdatePeerPriorityPrefersLANAndSameWAN(t *testing.T) {

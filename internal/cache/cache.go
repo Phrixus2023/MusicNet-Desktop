@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"musicnet/internal/fingerprint"
 	"musicnet/internal/model"
 )
 
@@ -61,6 +62,8 @@ type Meta struct {
 	AddedAt  int64  `json:"added_at"`
 	// LastAccessAt 是最近一次本地播放 / P2P 供块的时间（毫秒）；容量上限触发自动淘汰时按此做 LRU 排序。
 	LastAccessAt int64 `json:"last_access_at,omitempty"`
+	// Fingerprint 是可选的音频能量指纹（由 ffmpeg 解码采样提取），用于跨音源同曲识别。
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 // Catalog 是整个共享目录的索引（catalog.json）。
@@ -283,6 +286,11 @@ func (s *Store) Add(data []byte, m Meta) (*Meta, error) {
 	if meta.LastAccessAt == 0 {
 		meta.LastAccessAt = time.Now().UnixMilli()
 	}
+	if meta.Fingerprint == "" {
+		if old, ok := s.byHashLocked(hash); ok && old != nil {
+			meta.Fingerprint = old.Fingerprint
+		}
+	}
 	s.cat.Tracks[meta.Key] = &meta
 	s.cat.UpdatedAt = time.Now().UnixMilli()
 	if err := s.saveLocked(); err != nil {
@@ -304,6 +312,138 @@ func (s *Store) Lookup(key string) (*Meta, bool) {
 	cp := *m
 	cp.Parts = append([]Part(nil), m.Parts...)
 	return &cp, true
+}
+
+// AddAlias 把新的曲目键登记到已有音频哈希上（复用同一份分段文件与指纹），用于同曲跨源/指纹复用。
+func (s *Store) AddAlias(m Meta, existingHash string) (*Meta, error) {
+	if strings.TrimSpace(m.Key) == "" {
+		return nil, errors.New("cache: 缺少曲目键")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var base *Meta
+	if old := s.cat.Tracks[m.Key]; old != nil && old.Hash == existingHash {
+		base = old
+	}
+	if base == nil {
+		for _, v := range s.cat.Tracks {
+			if v != nil && v.Hash == existingHash && s.partsExistLocked(v) {
+				base = v
+				break
+			}
+		}
+	}
+	if base == nil || !s.partsExistLocked(base) {
+		return nil, errors.New("cache: 目标音频不存在或不完整")
+	}
+	meta := *base
+	meta.Key = strings.TrimSpace(m.Key)
+	meta.Title = m.Title
+	meta.Artist = m.Artist
+	meta.Album = m.Album
+	meta.Duration = m.Duration
+	meta.Source = m.Source
+	meta.TrackID = m.TrackID
+	if m.Quality != "" {
+		meta.Quality = m.Quality
+	}
+	if meta.Ext == "" {
+		meta.Ext = NormalizeExt(m.Ext)
+	}
+	meta.Parts = append([]Part(nil), base.Parts...)
+	meta.AddedAt = time.Now().UnixMilli()
+	meta.LastAccessAt = meta.AddedAt
+	meta.Fingerprint = base.Fingerprint
+	s.cat.Tracks[meta.Key] = &meta
+	s.cat.UpdatedAt = time.Now().UnixMilli()
+	if err := s.saveLocked(); err != nil {
+		return nil, err
+	}
+	cp := meta
+	cp.Parts = append([]Part(nil), meta.Parts...)
+	return &cp, nil
+}
+
+// SetFingerprint 给同一音频哈希的所有目录条目写入指纹（已存在相同指纹时跳过）。
+func (s *Store) SetFingerprint(hash, fp string) error {
+	if strings.TrimSpace(hash) == "" || strings.TrimSpace(fp) == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := false
+	for _, m := range s.cat.Tracks {
+		if m != nil && m.Hash == hash && m.Fingerprint != fp {
+			m.Fingerprint = fp
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	s.cat.UpdatedAt = time.Now().UnixMilli()
+	return s.saveLocked()
+}
+
+// FingerprintCount 返回已计算指纹的音频哈希数量。
+func (s *Store) FingerprintCount() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seen := map[string]bool{}
+	for _, m := range s.cat.Tracks {
+		if m != nil && m.Fingerprint != "" && !seen[m.Hash] {
+			seen[m.Hash] = true
+		}
+	}
+	return len(seen)
+}
+
+// FindByFingerprint 在本地缓存中查找与给定指纹相似的已有音频（跳过 excludeHash），返回其元数据。
+func (s *Store) FindByFingerprint(fp, excludeHash string) (*Meta, bool) {
+	if s == nil || strings.TrimSpace(fp) == "" {
+		return nil, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var best *Meta
+	for _, m := range s.cat.Tracks {
+		if m == nil || m.Fingerprint == "" || m.Hash == excludeHash || !s.partsExistLocked(m) {
+			continue
+		}
+		if !fingerprint.Similar(fp, m.Fingerprint) {
+			continue
+		}
+		if best == nil || m.LastAccessAt > best.LastAccessAt {
+			cp := *m
+			cp.Parts = append([]Part(nil), m.Parts...)
+			best = &cp
+		}
+	}
+	return best, best != nil
+}
+
+// LocalHashes 返回本地曲库外部文件（非托管缓存）对应的音频哈希列表。
+func (s *Store) LocalHashes() []string {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range s.cat.Tracks {
+		if m == nil || m.Hash == "" || seen[m.Hash] {
+			continue
+		}
+		if m.Source == "local" || strings.HasPrefix(m.Key, "local:") {
+			seen[m.Hash] = true
+			out = append(out, m.Hash)
+		}
+	}
+	return out
 }
 
 // Remove 从本地缓存删除一首曲目：删除目录条目，并在没有其他条目引用同一音频哈希时删除磁盘分段文件。

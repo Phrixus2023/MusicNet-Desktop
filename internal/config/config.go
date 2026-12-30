@@ -59,6 +59,12 @@ type Settings struct {
 	// ShareNowPlaying 控制是否把本机当前正在播放的曲目摘要（只含歌名/歌手/专辑/封面）
 	// 发布到 Yao 网络，供其他节点在「共享歌单 → 正在听」里查看。
 	ShareNowPlaying bool `json:"share_now_playing"`
+	// UIStyle 是界面风格（default 经典深色 / smooth 透明玻璃 / light 云白亮色），参与设备间设置同步。
+	UIStyle string `json:"ui_style,omitempty"`
+	// SeedWhitelistEnabled 开启后仅共享白名单歌单（以及可选的本地曲库）中的曲目。
+	SeedWhitelistEnabled bool `json:"seed_whitelist_enabled,omitempty"`
+	// SeedWhitelistIncludeLocal 开启白名单时同时允许共享本地曲库文件。
+	SeedWhitelistIncludeLocal bool `json:"seed_whitelist_include_local,omitempty"`
 	// UpdatedAt 是设置最后修改时间（用于自有设备间设置同步的冲突比较）。
 	UpdatedAt int64 `json:"updated_at,omitempty"`
 	// DeviceSyncEnabled 控制是否开启自有设备间同步（收藏、歌单与可同步设置）。
@@ -70,19 +76,22 @@ type Settings struct {
 // SyncSettings 是会在自有设备间同步的设置子集。
 // 缓存目录、本地曲库文件夹等与具体设备路径相关的字段不参与同步。
 type SyncSettings struct {
-	Quality             string  `json:"quality"`
-	Platform            string  `json:"platform"`
-	P2PEnabled          bool    `json:"p2p_enabled"`
-	Seeding             bool    `json:"seeding"`
-	CacheLimitGB        float64 `json:"cache_limit_gb,omitempty"`
-	SeedUploadLimitKB   int     `json:"seed_upload_limit_kb,omitempty"`
-	SeedScheduleEnabled bool    `json:"seed_schedule_enabled,omitempty"`
-	SeedScheduleStart   string  `json:"seed_schedule_start,omitempty"`
-	SeedScheduleEnd     string  `json:"seed_schedule_end,omitempty"`
-	Language            string  `json:"language,omitempty"`
-	DiscoveryURL        string  `json:"discovery_url"`
-	ShareNowPlaying     bool    `json:"share_now_playing"`
-	UpdatedAt           int64   `json:"updated_at"`
+	Quality                   string  `json:"quality"`
+	Platform                  string  `json:"platform"`
+	P2PEnabled                bool    `json:"p2p_enabled"`
+	Seeding                   bool    `json:"seeding"`
+	CacheLimitGB              float64 `json:"cache_limit_gb,omitempty"`
+	SeedUploadLimitKB         int     `json:"seed_upload_limit_kb,omitempty"`
+	SeedScheduleEnabled       bool    `json:"seed_schedule_enabled,omitempty"`
+	SeedScheduleStart         string  `json:"seed_schedule_start,omitempty"`
+	SeedScheduleEnd           string  `json:"seed_schedule_end,omitempty"`
+	Language                  string  `json:"language,omitempty"`
+	DiscoveryURL              string  `json:"discovery_url"`
+	ShareNowPlaying           bool    `json:"share_now_playing"`
+	UIStyle                   string  `json:"ui_style,omitempty"`
+	SeedWhitelistEnabled      bool    `json:"seed_whitelist_enabled,omitempty"`
+	SeedWhitelistIncludeLocal bool    `json:"seed_whitelist_include_local,omitempty"`
+	UpdatedAt                 int64   `json:"updated_at"`
 }
 
 // SyncView 提取可跨设备同步的设置。
@@ -92,7 +101,9 @@ func (s Settings) SyncView() SyncSettings {
 		CacheLimitGB: s.CacheLimitGB, SeedUploadLimitKB: s.SeedUploadLimitKB,
 		SeedScheduleEnabled: s.SeedScheduleEnabled, SeedScheduleStart: s.SeedScheduleStart, SeedScheduleEnd: s.SeedScheduleEnd,
 		Language: s.Language, DiscoveryURL: s.DiscoveryURL,
-		ShareNowPlaying: s.ShareNowPlaying, UpdatedAt: s.UpdatedAt,
+		ShareNowPlaying: s.ShareNowPlaying, UIStyle: s.UIStyle,
+		SeedWhitelistEnabled: s.SeedWhitelistEnabled, SeedWhitelistIncludeLocal: s.SeedWhitelistIncludeLocal,
+		UpdatedAt: s.UpdatedAt,
 	}
 }
 
@@ -114,6 +125,7 @@ func defaults() Settings {
 		Language:          "system",
 		DiscoveryURL:      DefaultDiscoveryURL,
 		ShareNowPlaying:   true,
+		UIStyle:           "default",
 		SeedScheduleStart: "00:00",
 		SeedScheduleEnd:   "00:00",
 	}
@@ -175,6 +187,12 @@ func normalize(s Settings) Settings {
 		s.Language = d.Language
 	}
 	s.DiscoveryURL = strings.TrimSpace(s.DiscoveryURL)
+	switch strings.TrimSpace(s.UIStyle) {
+	case "smooth", "light", "default":
+		s.UIStyle = strings.TrimSpace(s.UIStyle)
+	default:
+		s.UIStyle = d.UIStyle
+	}
 	s.DeviceSyncKey = strings.TrimSpace(s.DeviceSyncKey)
 	if len(s.LibraryDirs) > 0 {
 		seen := map[string]bool{}
@@ -267,6 +285,9 @@ func (s *Store) ApplySync(v SyncSettings) (Settings, bool, error) {
 	next.Language = v.Language
 	next.DiscoveryURL = v.DiscoveryURL
 	next.ShareNowPlaying = v.ShareNowPlaying
+	next.UIStyle = v.UIStyle
+	next.SeedWhitelistEnabled = v.SeedWhitelistEnabled
+	next.SeedWhitelistIncludeLocal = v.SeedWhitelistIncludeLocal
 	next.UpdatedAt = v.UpdatedAt
 	s.cur = normalize(next)
 	if err := s.saveLocked(); err != nil {

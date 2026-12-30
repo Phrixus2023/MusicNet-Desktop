@@ -14,7 +14,6 @@ import (
 
 	"musicnet/internal/cache"
 	"musicnet/internal/discovery"
-	"yaocore/node/identity"
 )
 
 func TestAndroidAPKVersion(t *testing.T) {
@@ -173,10 +172,7 @@ func TestValidUpdateArtifactAndManifestWithAndroid(t *testing.T) {
 
 func newUpdateTestService(t *testing.T, name, ver string) *Service {
 	t.Helper()
-	id, err := identity.Generate()
-	if err != nil {
-		t.Fatalf("identity: %v", err)
-	}
+	id := testIdentity(t)
 	store, err := cache.Open(t.TempDir(), id.NodeIDHex())
 	if err != nil {
 		t.Fatalf("cache.Open: %v", err)

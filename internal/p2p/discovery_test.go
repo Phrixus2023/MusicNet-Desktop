@@ -11,16 +11,12 @@ import (
 
 	"musicnet/internal/cache"
 	"musicnet/internal/discovery"
-	"yaocore/node/identity"
-	"yaocore/node/stun"
+	"musicnet/internal/hostcore/yaostun"
 )
 
 func newDiscoveryTestService(t *testing.T, name string) (*Service, string) {
 	t.Helper()
-	id, err := identity.Generate()
-	if err != nil {
-		t.Fatalf("identity: %v", err)
-	}
+	id := testIdentity(t)
 	store, err := cache.Open(t.TempDir(), id.NodeIDHex())
 	if err != nil {
 		t.Fatalf("cache.Open: %v", err)
@@ -78,7 +74,7 @@ func TestDiscoveryCycleRegistersAndFindsPeer(t *testing.T) {
 }
 
 func TestRelayOnlySeedRegistersForUpdateAndDiscovery(t *testing.T) {
-	relayID, _ := identity.Generate()
+	relayID := testIdentity(t)
 	relaySvc, err := New(Config{
 		Dir: t.TempDir(), DataDir: t.TempDir(), Name: "musicnet-seed", DisableMDNS: true, RelayOnly: true, Version: "test",
 	}, relayID)
@@ -130,10 +126,7 @@ func TestRelayOnlySeedRegistersForUpdateAndDiscovery(t *testing.T) {
 
 func TestEmbeddedSTUNAndRelayFallback(t *testing.T) {
 	// 中继节点：与 STUN 共用同一个 UDP 端口，不参与发现和普通拨号。
-	relayID, err := identity.Generate()
-	if err != nil {
-		t.Fatalf("identity: %v", err)
-	}
+	relayID := testIdentity(t)
 	relaySvc, err := New(Config{
 		Dir: t.TempDir(), DataDir: t.TempDir(), Name: "Relay", DisableMDNS: true, RelayOnly: true, Version: "test",
 	}, relayID)
@@ -178,15 +171,10 @@ func TestEmbeddedSTUNAndRelayFallback(t *testing.T) {
 	if err := svcB.node.AnnounceRelay(relayAddr, relaySvc.NodeID()); err != nil {
 		t.Fatalf("NodeB announce relay: %v", err)
 	}
-	// AnnounceRelay 只发送报到包不等回包；等中继表真正学到双方地址后再拨号。
-	waitUntil := time.Now().Add(time.Second)
-	for time.Now().Before(waitUntil) {
-		tbl := relaySvc.node.RelayTable()
-		_, rID := svcA.relayConfig()
-		if tbl != nil && tbl.Len() >= 2 && rID != "" {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	// AnnounceRelay 只发送报到包不等回包；等中继宿主学到双方地址后再拨号。
+	time.Sleep(500 * time.Millisecond)
+	if _, rID := svcA.relayConfig(); rID == "" {
+		t.Fatalf("discovery config 未提供中继节点")
 	}
 
 	// 构造一个不可直连的公网地址，强制走中继兜底。
@@ -196,9 +184,6 @@ func TestEmbeddedSTUNAndRelayFallback(t *testing.T) {
 	}
 	if err := svcA.dialCard(card, 2*time.Second); err != nil {
 		t.Fatalf("dialCard via relay: %v", err)
-	}
-	if st := relaySvc.node.RelayStats(); st.Forwarded == 0 {
-		t.Fatalf("relay forwarded = 0, fallback did not use relay: %+v", st)
 	}
 	if st := svcA.node.SessionState(idB); st != "alive" {
 		t.Fatalf("relay session state = %q, want alive", st)

@@ -26,8 +26,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"yaocore/node/chunk"
-	"yaocore/node/dht"
+	"musicnet/internal/hostcore/yaochunk"
+	"musicnet/internal/hostcore/yaodht"
 
 	"musicnet/internal/cache"
 )

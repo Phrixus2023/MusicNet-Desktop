@@ -250,6 +250,9 @@ func Start(o Options) (*App, error) {
 				p2pSvc.SetShareNowPlaying(cur.ShareNowPlaying)
 				p2pSvc.SetDiscoveryURL(cur.DiscoveryURL)
 				p2pSvc.SetSeedControl(cur.SeedUploadLimitKB, cur.SeedScheduleEnabled, cur.SeedScheduleStart, cur.SeedScheduleEnd)
+				if srv != nil {
+					srv.RefreshSeedWhitelist()
+				}
 				if cur.Seeding {
 					p2pSvc.PublishAsync()
 				}
@@ -278,6 +281,9 @@ func Start(o Options) (*App, error) {
 	})
 	if syncSvc != nil {
 		syncSvc.Start()
+	}
+	if p2pSvc != nil {
+		srv.RefreshSeedWhitelist()
 	}
 	// 后台识别缓存目录里已有的音乐文件并发布到 Yao 网络，不阻塞窗口启动。
 	srv.StartStartupScan()

@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"musicnet/internal/discovery"
-	"yaocore/node/dht"
-	"yaocore/node/meeting"
+	"musicnet/internal/hostcore/yaodht"
+	"musicnet/internal/hostcore/yaomeeting"
 )
 
 const defaultDiscoveryInterval = 30 * time.Second

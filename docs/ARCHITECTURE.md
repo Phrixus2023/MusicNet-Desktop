@@ -140,6 +140,10 @@ catalog.json ── SHA-256 = 指针 hash ── chunk 清单 file:<hash> ──
 - 离线歌单：SQLite 表 `offline_playlists(playlist_key, kind, created_at)` 持久化离线标记；`internal/server/offline.go` 后台串行调用准备流程，逐首写入缓存并汇报阶段，失败曲目不再重试直到用户触发重试；离线曲目自动进入缓存保护集合
 - 节点健康诊断：`GET /api/p2p/health` 汇总 P2P 状态（发现 / STUN / 中继 / 发布 / 做种）、`p2p/contrib.json` 的当日上传统计、服务端当日下载统计（区分 P2P / 在线）、缓存统计与离线任务状态，输出检查项列表与整体结论；`GET /api/offline/status`、`POST /api/offline/toggle`、`POST /api/offline/control` 提供离线歌单管理
 - 节点页可设置做种上传限速（KB/s）与做种时段（默认关闭，全天做种；开启后支持跨午夜，时段外不增加流量积分）；做种关闭或不在时段内时，`handleLocalAudioFindValue` 直接不响应音频块请求，由对端回退其它节点 / 在线音源；限速通过异步 worker 预约发送时间实现，不阻塞节点事件循环
+- 做种白名单：SQLite 表 `seed_whitelist_playlists(playlist_key, kind, created_at)` 记录白名单歌单；`GET /api/seed-whitelist`、`POST /api/seed-whitelist/toggle` 管理白名单，服务端汇总白名单歌单曲目对应的缓存哈希（可选追加 `Cache.LocalHashes()`）下发给 `P2P.SetSeedWhitelist`；音频块读取入口按白名单校验，目录发布按允许哈希过滤曲目
+- P2P 增量发布：`PublishNow` 复用 `publishedParts` 中未超过 75 分钟的音频分段索引，只对新增或变更的音频分段做读盘与分块清单发布；白名单过滤后未允许的分段不再提供访问
+- 音频指纹：`internal/fingerprint` 调用外部 ffmpeg 解码前 24 秒为 8kHz 单声道 PCM，计算 64 帧对数 RMS 归一化指纹（`e1` + hex），相似判断允许 ±2 帧偏移且相关系数 ≥ 0.90；准备阶段下载完成后若本机已有指纹且命中，缓存通过 `AddAlias` 登记同曲别名复用已有分段；未安装 ffmpeg 静默跳过；今日贡献统计另记录 `today_peer_ids` 以得出今日服务节点数
+- 设备同步补全：`library.SyncState` 新增 `history`（每曲取较新 `played_at`，最多 500 条），`library.ClearHistory` 写入 `history/all` 墓碑并随同步传播；`Settings.UIStyle` 同步界面主题，前端切换主题时写回 `PUT /api/settings` 并在启动 / 轮询时跟随服务端设置
 - 缓存达到容量上限时按 LRU 自动淘汰非保护音频（同一哈希的别名作为一组整体删除）；收藏歌曲、收藏 / 我的歌单曲目、最近 50 条播放历史通过 `Library.ProtectedTrackKeys` 注入保护集合，正在播放的音频另由 `PinHash` 保护
 - 每 25 分钟全量重发一次内容以续期 TTL（块键内容寻址不变，本地 store 只覆盖不重复占内存）
 

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"yaocore/node/meeting"
+	"musicnet/internal/hostcore/yaomeeting"
 )
 
 type dialEndpoint struct {

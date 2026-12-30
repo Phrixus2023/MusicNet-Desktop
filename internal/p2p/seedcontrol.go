@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"yaocore/node/dht"
+	"musicnet/internal/hostcore/yaodht"
 )
 
 const (
@@ -210,7 +210,7 @@ func (s *Service) touchServedAudio(trackHash string) {
 // sendLocalAudioChunk 在异步 worker 中读取并回传一个已校验的音频块（受上传限速约束）。
 func (s *Service) sendLocalAudioChunk(fromNode string, rpc *dht.RPC, ref audioChunkRef) {
 	defer func() { <-s.serveSem }()
-	if rpc == nil || !s.canServeAudioNow() {
+	if rpc == nil || !s.canServeAudioNow() || !s.audioTrackAllowed(ref.trackHash) {
 		return
 	}
 	data, err := s.cfg.Store.ReadPartAt(ref.trackHash, ref.part, ref.offset, ref.length)

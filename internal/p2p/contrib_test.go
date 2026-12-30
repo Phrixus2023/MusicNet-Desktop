@@ -29,14 +29,8 @@ func TestContributionLedger(t *testing.T) {
 	root := t.TempDir()
 	dirA := filepath.Join(root, "dataA")
 	dirB := filepath.Join(root, "dataB")
-	idA, err := EnsureIdentity(dirA)
-	if err != nil {
-		t.Fatal(err)
-	}
-	idB, err := EnsureIdentity(dirB)
-	if err != nil {
-		t.Fatal(err)
-	}
+	idA := testIdentity(t)
+	idB := testIdentity(t)
 	storeA, err := cache.Open(filepath.Join(dirA, "share"), idA.NodeIDHex())
 	if err != nil {
 		t.Fatal(err)

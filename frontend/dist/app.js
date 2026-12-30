@@ -78,7 +78,7 @@
     view: 'search', // search | playlist | lists | list | shared | radio | history | feed | p2p
     status: null,
     platforms: [],
-    settings: { quality: 'high', platform: 'netease', p2p_enabled: true, seeding: true, share_now_playing: true, language: SYSTEM_LANG, seed_upload_limit_kb: 0, seed_schedule_enabled: false, seed_schedule_start: '00:00', seed_schedule_end: '00:00' },
+    settings: { quality: 'high', platform: 'netease', p2p_enabled: true, seeding: true, share_now_playing: true, language: SYSTEM_LANG, seed_upload_limit_kb: 0, seed_schedule_enabled: false, seed_schedule_start: '00:00', seed_schedule_end: '00:00', ui_style: 'default', seed_whitelist_enabled: false, seed_whitelist_include_local: false },
     search: { q: '', platform: '', type: 'tracks', loading: false, error: '', tracks: [], playlists: [], searched: false, page: 1, pageSize: 20, hasMore: false },
     playlistView: null, // { key, playlist, tracks, loading, error }
     playlistFrom: null, // 打开歌单/专辑前所在的视图（决定返回按钮回哪里）
@@ -97,6 +97,7 @@
     p2p: { status: null, peers: [], cardInput: '', error: '', contrib: null, connLog: [] },
     health: null, // /api/p2p/health：节点健康诊断
     offline: { playlists: {}, task: null, loading: false, timer: null, lastState: '' },
+    whitelist: { playlists: {}, allowed_hashes: 0, loading: false },
     runtime: null, // /api/runtime/status：进程资源与存储占用
     deviceSync: null, // /api/device-sync/status：自有设备同步状态
     heat: { data: null, map: {}, loading: false },
@@ -1014,7 +1015,7 @@
         <button class="btn primary" data-act="play-playlist" ${pv.tracks.length ? '' : 'disabled'}>${ICON.play.replace('<svg', '<svg width="14" height="14"')} ${T('播放全部')}</button>
         ${offlineActionBtn(p.key, 'playlist')}
         <button class="btn ${p.favorite ? 'on' : ''}" data-act="fav-playlist" data-key="${esc(p.key)}">${ICON.heart.replace('<svg', '<svg width="14" height="14"')} ${p.favorite ? T('已收藏{kind}', { kind: kindLabel }) : T('收藏{kind}', { kind: kindLabel })}</button>
-        ${offlineActionBtn(p.key, 'playlist')}
+        ${seedWhitelistBtn(p.key, 'playlist')}
         <button class="btn" data-act="save-playlist-as-list" data-key="${esc(p.key)}" title="${T('把整张{kind}的歌存进「我的歌单」', { kind: kindLabel })}">${ICON.plus.replace('<svg', '<svg width="14" height="14"')} ${isAlbum ? T('专辑收藏为歌单') : T('收藏为歌单')}</button>
         <button class="btn ghost" data-act="refresh-playlist">${T('刷新{kind}', { kind: kindLabel })}</button>
       </div>`;
@@ -1120,6 +1121,7 @@
       <div class="pl-actions">
         <button class="btn primary" data-act="play-list" ${lv.tracks.length ? '' : 'disabled'}>${ICON.play.replace('<svg', '<svg width="14" height="14"')} ${T('播放全部')}</button>
         ${offlineActionBtn(p.key, 'list')}
+        ${seedWhitelistBtn(p.key, 'list')}
         <button class="btn" data-act="rename-list" data-key="${esc(p.key)}">${T('重命名')}</button>
         <button class="btn ghost" data-act="delete-list" data-key="${esc(p.key)}">${T('删除歌单')}</button>
       </div>`;
@@ -1835,6 +1837,11 @@
         <div><b>${fmtBytes(bytes)}</b><span>${T('提供流量')}</span></div>
         <div><b>${pts}</b><span>${T('获得积分')}</span></div>
       </div>
+      <div class="contrib-stats contrib-today">
+        <div><b>${fmtBytes(Number(c.today_bytes) || 0)}</b><span>${T('今日上传')}</span></div>
+        <div><b>${Number(c.today_points) || 0}</b><span>${T('今日积分')}</span></div>
+        <div><b>${Number(c.today_peers) || 0}</b><span>${T('今日服务节点')}</span></div>
+      </div>
       <div class="contrib-list">${rows}</div>
       <p class="hint">${esc(c.rule ? T(c.rule) : T('每为其他节点提供 1 MB 音乐流量计 1 积分（不足 1 MB 按 1 分计）'))}</p>
     </section>`;
@@ -2074,7 +2081,17 @@
         <button class="btn sm" data-act="seed-save-schedule">${T('保存时段')}</button>` : ''}
         <span class="muted">${esc(stateText)}</span>
       </div>
-      <p class="hint">${T('默认不开启做种时段（全天做种）；上传限速只限制音乐音频做种流量。开启做种时段后，时段外会暂停音乐音频上传，且不会增加流量积分；目录、歌单与更新包不受影响。跨午夜可填写如 23:00 → 07:00。')}</p>
+      <div class="cache-limit-row">
+        <span class="cache-limit-label">${T('仅共享白名单歌单')}</span>
+        ${switchHtml('toggle-seed-whitelist', !!settings.seed_whitelist_enabled)}
+        ${settings.seed_whitelist_enabled ? `<span class="muted">${esc(T('白名单允许做种 {n} 首音频（在歌单详情点「允许做种」加入）', { n: Number(S.whitelist.allowed_hashes) || 0 }))}</span>` : `<span class="muted">${T('关闭时共享全部本机缓存与本地曲库')}</span>`}
+      </div>
+      ${settings.seed_whitelist_enabled ? `<div class="cache-limit-row">
+        <span class="cache-limit-label">${T('白名单包含本地曲库')}</span>
+        ${switchHtml('toggle-seed-whitelist-local', !!settings.seed_whitelist_include_local)}
+        <span class="muted">${T('开启后本地曲库文件也会加入做种白名单')}</span>
+      </div>` : ''}
+      <p class="hint">${T('默认不开启做种时段（全天做种）；上传限速只限制音乐音频做种流量。开启做种时段后，时段外会暂停音乐音频上传，且不会增加流量积分；目录、歌单与更新包不受影响。跨午夜可填写如 23:00 → 07:00。开启白名单后仅共享白名单歌单和（可选）本地曲库里的音乐，其余缓存不会上传给其他节点。')}</p>
     </div>`;
   }
 
@@ -2611,6 +2628,11 @@
     if (meta) meta.setAttribute('content', styleId === 'light' ? '#e3ecf6' : styleId === 'smooth' ? '#080b18' : '#0e1016');
     if (persist) {
       try { localStorage.setItem(UI_STYLE_KEY, styleId); } catch (_) { /* ignore */ }
+      // 同步一份到服务端设置，供设备同步/其他设备跟随界面主题。
+      api('PUT', '/api/settings', { ui_style: styleId }).then((st) => {
+        if (st && st.ui_style) S.settings = { ...(S.settings || {}), ui_style: st.ui_style };
+        S.serverUiStyle = styleId;
+      }).catch(() => {});
     }
     updateStylePicker();
   }
@@ -3964,6 +3986,7 @@
     }
     if (S.view === 'playlist') renderView();
     loadOffline();
+    loadWhitelist();
   }
 
   // 点击曲目行的专辑名：按「专辑名 + 歌手」查找专辑并打开专辑页。
@@ -4488,6 +4511,7 @@
     }
     if (S.view === 'list') renderView();
     loadOffline();
+    loadWhitelist();
   }
 
   async function savePlaylistAsList(pk) {
@@ -4614,6 +4638,48 @@
       : T('离线保存');
     const tip = oi ? T('已加入离线歌单，点击可取消离线保存') : T('把这{kind}的歌曲保存到本地，离线也能播放', { kind: kind === 'list' ? T('歌单') : T('歌单') });
     return `<button class="btn ${oi ? 'on' : ''}" data-act="toggle-offline" data-key="${esc(key)}" data-kind="${esc(kind)}" title="${esc(tip)}">${ICON.download ? ICON.download.replace('<svg', '<svg width="14" height="14"') : ''} ${esc(label)}</button>`;
+  }
+
+  function whitelistInfo(key) {
+    return !!(S.whitelist.playlists && S.whitelist.playlists[key]);
+  }
+
+  function applyWhitelistReport(r) {
+    const next = {};
+    for (const p of ((r && r.playlists) || [])) next[p.key] = p;
+    S.whitelist.playlists = next;
+    S.whitelist.allowed_hashes = Number(r && r.allowed_hashes) || 0;
+  }
+
+  async function loadWhitelist() {
+    if (S.whitelist.loading) return;
+    S.whitelist.loading = true;
+    try {
+      const r = await api('GET', '/api/seed-whitelist');
+      applyWhitelistReport(r);
+    } catch (_) { /* 白名单是增强信息 */ }
+    S.whitelist.loading = false;
+    if (S.view === 'lists' || S.view === 'playlist' || S.view === 'list') {
+      const ae = document.activeElement;
+      if (!(ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA'))) renderViewKeepScroll();
+    }
+  }
+
+  async function toggleSeedWhitelist(key, kind) {
+    if (!key) return;
+    const on = !whitelistInfo(key);
+    try {
+      const r = await api('POST', '/api/seed-whitelist/toggle', { key, kind: kind || 'playlist', on });
+      applyWhitelistReport(r);
+      toast(on ? T('已加入做种白名单') : T('已移出做种白名单'));
+      if (S.view === 'playlist' || S.view === 'list') renderViewKeepScroll();
+    } catch (e) { toast(e.message); }
+  }
+
+  function seedWhitelistBtn(key, kind) {
+    const on = whitelistInfo(key);
+    const tip = on ? T('该歌单已在做种白名单，点击移除（需开启「仅共享白名单歌单」）') : T('只允许该歌单的歌曲参与做种分享（需开启「仅共享白名单歌单」）');
+    return `<button class="btn ${on ? 'on' : ''}" data-act="toggle-seed-whitelist" data-key="${esc(key)}" data-kind="${esc(kind)}" title="${esc(tip)}">${on ? T('已允许做种') : T('允许做种')}</button>`;
   }
 
   async function removeListItem(trackKey) {
@@ -5342,6 +5408,13 @@
       S.status = st;
       if (st.platforms && st.platforms.length) S.platforms = st.platforms;
       if (st.settings) S.settings = st.settings;
+      if (st.settings && st.settings.ui_style) {
+        const serverStyle = normalizeUiStyle(st.settings.ui_style);
+        if (S.serverUiStyle && serverStyle !== S.serverUiStyle) {
+          S.serverUiStyle = serverStyle;
+          applyUiStyle(serverStyle, false);
+        }
+      }
       if (st.p2p) S.p2p.status = st.p2p;
     } catch (_) { /* 忽略瞬时失败 */ }
     renderSideFoot();
@@ -5633,6 +5706,9 @@
         break;
       case 'toggle-offline':
         toggleOffline(el.dataset.key, el.dataset.kind || 'playlist');
+        break;
+      case 'toggle-seed-whitelist':
+        toggleSeedWhitelist(el.dataset.key, el.dataset.kind || 'playlist');
         break;
       case 'offline-pause':
         offlineControl('pause');
@@ -5945,6 +6021,8 @@
     if (!el) return;
     if (el.dataset.act === 'toggle-seeding') await saveSettings({ seeding: el.checked });
     else if (el.dataset.act === 'toggle-seed-schedule') await saveSettings({ seed_schedule_enabled: el.checked });
+    else if (el.dataset.act === 'toggle-seed-whitelist') await saveSettings({ seed_whitelist_enabled: el.checked });
+    else if (el.dataset.act === 'toggle-seed-whitelist-local') await saveSettings({ seed_whitelist_include_local: el.checked });
     else if (el.dataset.act === 'toggle-p2p') await saveSettings({ p2p_enabled: el.checked });
     else if (el.dataset.act === 'toggle-share-now') await saveSettings({ share_now_playing: el.checked });
     else if (el.dataset.act === 'toggle-device-sync') await saveSettings({ device_sync_enabled: el.checked });
@@ -6462,7 +6540,7 @@
     S.sharedDetail = null;
     S.playlistFrom = null;
     renderView();
-    if (v === 'lists') { loadLists(); loadFavorites(); loadOffline(); }
+    if (v === 'lists') { loadLists(); loadFavorites(); loadOffline(); loadWhitelist(); }
     else if (v === 'shared') { loadShared(1, false); if (S.shared.tab === 'heat') loadHeat(false); else if (S.shared.tab === 'now') loadNowPlaying(false); }
     else if (v === 'radio') loadRadio();
     else if (v === 'history') loadHistory();
@@ -6485,6 +6563,19 @@
     if (st) {
       S.platforms = st.platforms || [];
       S.settings = st.settings || S.settings;
+      // 界面主题以服务端设置为准；首次从旧版本本地偏好迁移时，把本地主题补写到服务端。
+      const serverStyle = normalizeUiStyle(S.settings.ui_style);
+      let localStyle = '';
+      try { localStyle = normalizeUiStyle(localStorage.getItem(UI_STYLE_KEY) || ''); } catch (_) { /* ignore */ }
+      if (serverStyle === 'default' && localStyle && localStyle !== 'default') {
+        api('PUT', '/api/settings', { ui_style: localStyle }).then((r) => { if (r && r.ui_style) S.settings.ui_style = r.ui_style; }).catch(() => {});
+        S.serverUiStyle = localStyle;
+      } else if (serverStyle !== S.uiStyle) {
+        applyUiStyle(serverStyle, false);
+        S.serverUiStyle = serverStyle;
+      } else {
+        S.serverUiStyle = serverStyle;
+      }
       S.langPref = normalizeLangPref(S.settings.language);
       S.lang = resolveLangPref(S.langPref);
       S.search.platform = S.settings.platform || (S.platforms[0] && S.platforms[0].id) || 'netease';

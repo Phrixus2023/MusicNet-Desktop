@@ -7,8 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"yaocore/node/chunk"
-	"yaocore/node/identity"
+	"musicnet/internal/hostcore/yaochunk"
 )
 
 type memChunkPublisher struct {
@@ -32,10 +31,7 @@ func (p *memChunkPublisher) Fetch(key string) ([]byte, error) {
 }
 
 func TestPublishPlaylistsSplitsIndexAndDetails(t *testing.T) {
-	id, err := identity.Generate()
-	if err != nil {
-		t.Fatalf("Generate: %v", err)
-	}
+	id := testIdentity(t)
 	owner := id.NodeIDHex()
 
 	var tracks []SharedTrack

@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"yaocore/node/meeting"
+	"musicnet/internal/hostcore/yaomeeting"
 )
 
 // Options 是发现服务器的配置。

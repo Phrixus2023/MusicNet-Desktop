@@ -9,7 +9,6 @@ require (
 	golang.org/x/net v0.60.0
 	golang.org/x/sys v0.49.0
 	modernc.org/sqlite v1.63.0
-	yaocore v0.0.0
 )
 
 require (
@@ -46,8 +45,6 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
 )
-
-replace yaocore => ../Yao-Core
 
 replace github.com/guohuiyuan/music-lib => ../music-lib
 

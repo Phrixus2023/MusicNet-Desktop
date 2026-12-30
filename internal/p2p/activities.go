@@ -14,7 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"yaocore/node/chunk"
+	"musicnet/internal/hostcore/yaochunk"
 
 	"musicnet/internal/artist"
 )

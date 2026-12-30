@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"yaocore/node/dht"
+	"musicnet/internal/hostcore/yaodht"
 )
 
 // PointsRule 是积分规则的展示文案，与 bytesToPoints 保持一致。
@@ -55,6 +55,7 @@ type Contribution struct {
 	TodayCalls  int    `json:"today_calls"`
 	TodayBytes  int64  `json:"today_bytes"`
 	TodayPoints int    `json:"today_points"`
+	TodayPeers  int    `json:"today_peers"`
 }
 
 func contributionDay(now time.Time) string { return now.Format("2006-01-02") }
@@ -67,10 +68,11 @@ type contribFile struct {
 	TotalPoints int           `json:"total_points"`
 	Records     []ServeRecord `json:"records"`
 	// 当日统计随贡献文件落盘，跨天后首次写入时清零。
-	TodayDay    string `json:"today_day,omitempty"`
-	TodayCalls  int    `json:"today_calls"`
-	TodayBytes  int64  `json:"today_bytes"`
-	TodayPoints int    `json:"today_points"`
+	TodayDay     string          `json:"today_day,omitempty"`
+	TodayCalls   int             `json:"today_calls"`
+	TodayBytes   int64           `json:"today_bytes"`
+	TodayPoints  int             `json:"today_points"`
+	TodayPeerIDs map[string]bool `json:"today_peer_ids,omitempty"`
 }
 
 type pendingServe struct {
@@ -115,6 +117,7 @@ func (s *Service) Contribution() Contribution {
 		out.TodayCalls = s.contribFile.TodayCalls
 		out.TodayBytes = s.contribFile.TodayBytes
 		out.TodayPoints = s.contribFile.TodayPoints
+		out.TodayPeers = len(s.contribFile.TodayPeerIDs)
 	}
 	n := len(s.contribFile.Records)
 	if n > contribDisplayN {
@@ -247,10 +250,17 @@ func (s *Service) flushPendingServes() {
 			s.contribFile.TodayCalls = 0
 			s.contribFile.TodayBytes = 0
 			s.contribFile.TodayPoints = 0
+			s.contribFile.TodayPeerIDs = map[string]bool{}
 		}
 		s.contribFile.TodayCalls++
 		s.contribFile.TodayBytes += rec.Bytes
 		s.contribFile.TodayPoints += rec.Points
+		if rec.PeerID != "" {
+			if s.contribFile.TodayPeerIDs == nil {
+				s.contribFile.TodayPeerIDs = map[string]bool{}
+			}
+			s.contribFile.TodayPeerIDs[rec.PeerID] = true
+		}
 		addedRecs = append(addedRecs, rec)
 		added++
 	}

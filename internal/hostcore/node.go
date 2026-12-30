@@ -96,6 +96,110 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	}
 }
 
+func (c *Client) NodeSend(ctx context.Context, nodeID string, data []byte) error {
+	var out struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if err := c.postJSONTimeout(ctx, 3*time.Second, "/api/host/v1/node/send",
+		map[string]any{"node": nodeID, "data": data}, &out); err != nil {
+		return err
+	}
+	if !out.OK {
+		return fmt.Errorf("node/send 失败: %s", out.Error)
+	}
+	return nil
+}
+
+func (c *Client) NodeDial(ctx context.Context, card, addr string, timeout time.Duration) error {
+	var out struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	ms := int(timeout / time.Millisecond)
+	if err := c.postJSONTimeout(ctx, timeout+2*time.Second, "/api/host/v1/node/dial",
+		map[string]any{"card": card, "addr": addr, "timeout_ms": ms}, &out); err != nil {
+		return err
+	}
+	if !out.OK {
+		return fmt.Errorf("node/dial 失败: %s", out.Error)
+	}
+	return nil
+}
+
+func (c *Client) NodeSession(ctx context.Context, peer string) string {
+	var out struct {
+		OK    bool   `json:"ok"`
+		State string `json:"state"`
+	}
+	if err := c.getJSON(ctx, "/api/host/v1/node/session?node="+QueryString(peer), &out); err != nil {
+		return ""
+	}
+	return out.State
+}
+
+func (c *Client) AnnounceRelay(ctx context.Context, addr, id string) error {
+	var out struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if err := c.postJSONTimeout(ctx, 3*time.Second, "/api/host/v1/node/announce-relay",
+		map[string]string{"addr": addr, "id": id}, &out); err != nil {
+		return err
+	}
+	if !out.OK {
+		return fmt.Errorf("node/announce-relay 失败: %s", out.Error)
+	}
+	return nil
+}
+
+func (c *Client) ProbeExternal(ctx context.Context, server string, timeout time.Duration) (string, int, error) {
+	var out struct {
+		OK    bool   `json:"ok"`
+		IP    string `json:"ip"`
+		Port  int    `json:"port"`
+		Error string `json:"error"`
+	}
+	ms := int(timeout / time.Millisecond)
+	if err := c.postJSONTimeout(ctx, timeout+2*time.Second, "/api/host/v1/node/probe-external",
+		map[string]any{"server": server, "timeout_ms": ms}, &out); err != nil {
+		return "", 0, err
+	}
+	if !out.OK {
+		return "", 0, fmt.Errorf("node/probe-external 失败: %s", out.Error)
+	}
+	return out.IP, out.Port, nil
+}
+
+func (c *Client) PunchBlind(ctx context.Context, addr string, rounds int, gap time.Duration) (int, error) {
+	var out struct {
+		OK   bool `json:"ok"`
+		Sent int  `json:"sent"`
+	}
+	if err := c.postJSONTimeout(ctx, time.Duration(rounds+1)*gap+2*time.Second, "/api/host/v1/node/punch-blind",
+		map[string]any{"addr": addr, "rounds": rounds, "interval_ms": int(gap / time.Millisecond)}, &out); err != nil {
+		return 0, err
+	}
+	return out.Sent, nil
+}
+
+// SignMessage 让宿主用共享节点身份签名（不暴露私钥）。
+func (c *Client) SignMessage(ctx context.Context, message []byte) ([]byte, error) {
+	var out struct {
+		OK        bool   `json:"ok"`
+		Signature []byte `json:"signature"`
+		Error     string `json:"error"`
+	}
+	if err := c.postJSONTimeout(ctx, 2*time.Second, "/api/host/v1/identity/sign",
+		map[string]any{"message": message}, &out); err != nil {
+		return nil, err
+	}
+	if !out.OK {
+		return nil, fmt.Errorf("宿主签名失败: %s", out.Error)
+	}
+	return out.Signature, nil
+}
+
 // NodeCard 让宿主用其身份生成一张带指定地址的签名见面卡。
 func (c *Client) NodeCard(ctx context.Context, addrs []string, name, note string) (string, error) {
 	var out struct {
@@ -283,6 +387,27 @@ func (c *Client) MDNSBrowse(ctx context.Context, timeout time.Duration) ([]MDNSR
 		return nil, err
 	}
 	return out.Results, nil
+}
+
+// DoJSON 发送原始 JSON POST，返回状态码与响应体（供兼容层构造自定义请求）。
+func (c *Client) DoJSON(ctx context.Context, path string, raw []byte, timeout time.Duration) (int, []byte, error) {
+	ctx, cancel := context.WithTimeout(ctxOrBackground(ctx), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL(path), bytes.NewReader(raw))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return resp.StatusCode, nil, err
+	}
+	return resp.StatusCode, body, nil
 }
 
 func (c *Client) postJSONTimeout(ctx context.Context, timeout time.Duration, path string, body any, dst any) error {

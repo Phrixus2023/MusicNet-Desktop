@@ -182,6 +182,17 @@ func (s *Server) handleP2PHealth(w http.ResponseWriter, r *http.Request) {
 		}
 		checks = append(checks, healthCheck{ID: "seeding", Level: "ok", Title: "做种与积分", Detail: detail})
 	}
+	if cfg.SeedWhitelistEnabled {
+		wlCount := 0
+		if st != nil {
+			wlCount = st.SeedWhitelistCount
+		}
+		if wlCount > 0 {
+			checks = append(checks, healthCheck{ID: "whitelist", Level: "ok", Title: "做种白名单", Detail: fmt.Sprintf("仅共享白名单歌单（当前允许 %d 首音频）", wlCount)})
+		} else {
+			checks = append(checks, healthCheck{ID: "whitelist", Level: "warn", Title: "做种白名单", Detail: "已开启做种白名单但当前没有可共享的音频，请把歌单加入白名单或开启包含本地曲库"})
+		}
+	}
 
 	// 缓存与离线歌单
 	cnt := s.d.Cache.Counters()

@@ -101,6 +101,11 @@ CREATE TABLE IF NOT EXISTS offline_playlists (
 	kind TEXT NOT NULL,
 	created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS seed_whitelist_playlists (
+	playlist_key TEXT PRIMARY KEY,
+	kind TEXT NOT NULL,
+	created_at INTEGER NOT NULL
+);
 `
 
 // Open 打开（或创建）数据库。
@@ -441,10 +446,21 @@ func (l *Library) History(limit int) []model.HistoryEntry {
 	return out
 }
 
-// ClearHistory 清空播放历史。
+// ClearHistory 清空播放历史，并记录墓碑使其他同步设备也清空。
 func (l *Library) ClearHistory() error {
-	_, err := l.db.Exec(`DELETE FROM history`)
-	return err
+	tx, err := l.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM history`); err != nil {
+		return err
+	}
+	now := time.Now().UnixMilli()
+	if err := recordTombstoneTx(tx, entityHistory, "all", now); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ProtectedTrackKeys 返回自动清理缓存时不应淘汰的曲目键集合：
@@ -519,6 +535,56 @@ func (l *Library) OfflinePlaylists() []OfflinePlaylist {
 
 // OfflinePlaylistTracks 返回某个离线歌单包含的曲目（按歌单顺序）。
 func (l *Library) OfflinePlaylistTracks(o OfflinePlaylist) []model.Track {
+	if o.Kind == "list" {
+		return l.ListItems(o.Key)
+	}
+	return l.PlaylistItems(o.Key)
+}
+
+// WhitelistPlaylist 是做种白名单中的一个歌单引用。
+type WhitelistPlaylist struct {
+	Key       string `json:"key"`
+	Kind      string `json:"kind"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+// SetSeedWhitelistPlaylist 添加或移除做种白名单歌单。
+func (l *Library) SetSeedWhitelistPlaylist(key, kind string, on bool) error {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return errors.New("缺少歌单 key")
+	}
+	if !on {
+		_, err := l.db.Exec(`DELETE FROM seed_whitelist_playlists WHERE playlist_key = ?`, key)
+		return err
+	}
+	if kind != "list" {
+		kind = "playlist"
+	}
+	_, err := l.db.Exec(`INSERT INTO seed_whitelist_playlists (playlist_key, kind, created_at) VALUES (?, ?, ?)
+ON CONFLICT(playlist_key) DO UPDATE SET kind=excluded.kind`, key, kind, time.Now().UnixMilli())
+	return err
+}
+
+// SeedWhitelistPlaylists 返回全部做种白名单歌单。
+func (l *Library) SeedWhitelistPlaylists() []WhitelistPlaylist {
+	rows, err := l.db.Query(`SELECT playlist_key, kind, created_at FROM seed_whitelist_playlists ORDER BY created_at ASC, playlist_key ASC`)
+	if err != nil {
+		return []WhitelistPlaylist{}
+	}
+	defer rows.Close()
+	out := []WhitelistPlaylist{}
+	for rows.Next() {
+		var o WhitelistPlaylist
+		if rows.Scan(&o.Key, &o.Kind, &o.CreatedAt) == nil {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// WhitelistPlaylistTracks 返回白名单歌单里的曲目。
+func (l *Library) WhitelistPlaylistTracks(o WhitelistPlaylist) []model.Track {
 	if o.Kind == "list" {
 		return l.ListItems(o.Key)
 	}
@@ -714,6 +780,9 @@ func (l *Library) DeleteList(key string) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM offline_playlists WHERE playlist_key = ?`, key); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM seed_whitelist_playlists WHERE playlist_key = ?`, key); err != nil {
 		return err
 	}
 	if existed > 0 {

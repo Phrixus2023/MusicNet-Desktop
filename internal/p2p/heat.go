@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"yaocore/node/chunk"
+	"musicnet/internal/hostcore/yaochunk"
 )
 
 // 单曲 P2P 取用热度（近似）：

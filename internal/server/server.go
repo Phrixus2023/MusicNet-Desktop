@@ -142,6 +142,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/offline/status", s.handleOfflineStatus)
 	s.mux.HandleFunc("POST /api/offline/toggle", s.handleOfflineToggle)
 	s.mux.HandleFunc("POST /api/offline/control", s.handleOfflineControl)
+	s.mux.HandleFunc("GET /api/seed-whitelist", s.handleSeedWhitelistGet)
+	s.mux.HandleFunc("POST /api/seed-whitelist/toggle", s.handleSeedWhitelistToggle)
 	s.mux.HandleFunc("GET /api/stream/{id}", s.handleStream)
 	s.mux.HandleFunc("GET /api/audio/{hash}", s.handleAudio)
 	s.mux.HandleFunc("GET /api/cache", s.handleCacheList)
@@ -298,21 +300,24 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 type settingsPatch struct {
-	Quality             *string  `json:"quality"`
-	Platform            *string  `json:"platform"`
-	P2PEnabled          *bool    `json:"p2p_enabled"`
-	Seeding             *bool    `json:"seeding"`
-	GDAPI               *string  `json:"gd_api"`
-	CacheLimitGB        *float64 `json:"cache_limit_gb"`
-	SeedUploadLimitKB   *int     `json:"seed_upload_limit_kb"`
-	SeedScheduleEnabled *bool    `json:"seed_schedule_enabled"`
-	SeedScheduleStart   *string  `json:"seed_schedule_start"`
-	SeedScheduleEnd     *string  `json:"seed_schedule_end"`
-	Language            *string  `json:"language"`
-	DiscoveryURL        *string  `json:"discovery_url"`
-	ShareNowPlaying     *bool    `json:"share_now_playing"`
-	DeviceSyncEnabled   *bool    `json:"device_sync_enabled"`
-	DeviceSyncKey       *string  `json:"device_sync_key"`
+	Quality                   *string  `json:"quality"`
+	Platform                  *string  `json:"platform"`
+	P2PEnabled                *bool    `json:"p2p_enabled"`
+	Seeding                   *bool    `json:"seeding"`
+	GDAPI                     *string  `json:"gd_api"`
+	CacheLimitGB              *float64 `json:"cache_limit_gb"`
+	SeedUploadLimitKB         *int     `json:"seed_upload_limit_kb"`
+	SeedScheduleEnabled       *bool    `json:"seed_schedule_enabled"`
+	SeedScheduleStart         *string  `json:"seed_schedule_start"`
+	SeedScheduleEnd           *string  `json:"seed_schedule_end"`
+	Language                  *string  `json:"language"`
+	DiscoveryURL              *string  `json:"discovery_url"`
+	ShareNowPlaying           *bool    `json:"share_now_playing"`
+	UIStyle                   *string  `json:"ui_style"`
+	SeedWhitelistEnabled      *bool    `json:"seed_whitelist_enabled"`
+	SeedWhitelistIncludeLocal *bool    `json:"seed_whitelist_include_local"`
+	DeviceSyncEnabled         *bool    `json:"device_sync_enabled"`
+	DeviceSyncKey             *string  `json:"device_sync_key"`
 }
 
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
@@ -363,6 +368,15 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		if p.ShareNowPlaying != nil {
 			st.ShareNowPlaying = *p.ShareNowPlaying
 		}
+		if p.UIStyle != nil {
+			st.UIStyle = strings.TrimSpace(*p.UIStyle)
+		}
+		if p.SeedWhitelistEnabled != nil {
+			st.SeedWhitelistEnabled = *p.SeedWhitelistEnabled
+		}
+		if p.SeedWhitelistIncludeLocal != nil {
+			st.SeedWhitelistIncludeLocal = *p.SeedWhitelistIncludeLocal
+		}
 		if p.DeviceSyncEnabled != nil {
 			st.DeviceSyncEnabled = *p.DeviceSyncEnabled
 		}
@@ -385,6 +399,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if s.d.P2P != nil {
 		s.d.P2P.SetSeeding(cur.Seeding)
 		s.d.P2P.SetSeedControl(cur.SeedUploadLimitKB, cur.SeedScheduleEnabled, cur.SeedScheduleStart, cur.SeedScheduleEnd)
+		s.RefreshSeedWhitelist()
 		if cur.Seeding {
 			s.d.P2P.PublishAsync()
 		}
@@ -874,6 +889,9 @@ func (s *Server) handleAddHistory(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "记录历史失败: "+err.Error())
 		return
 	}
+	if s.d.DeviceSync != nil {
+		s.d.DeviceSync.NotifyLocalChange()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -881,6 +899,9 @@ func (s *Server) handleClearHistory(w http.ResponseWriter, r *http.Request) {
 	if err := s.d.Lib.ClearHistory(); err != nil {
 		writeErr(w, http.StatusInternalServerError, "清空历史失败: "+err.Error())
 		return
+	}
+	if s.d.DeviceSync != nil {
+		s.d.DeviceSync.NotifyLocalChange()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -1012,6 +1033,19 @@ func (s *Server) runPrepare(job *Job, track model.Track, quality string) {
 		if err == nil && res != nil {
 			job.setPhase("p2p_save", 86)
 			ext := res.Meta.Ext
+			if res.CrossSource {
+				ext = cache.SniffExt(res.Data, ext)
+			}
+			if fpMeta, fpOK := s.matchFingerprintAlias(track, quality, res.Data, ext); fpOK {
+				_ = s.d.Lib.SetTrackCache(track.Key, fpMeta.Hash, fpMeta.Quality)
+				s.noteDownload("p2p", fpMeta.Size)
+				s.RefreshSeedWhitelist()
+				s.d.P2P.PublishAsync()
+				job.setNote("已通过音频指纹复用本机同曲缓存")
+				job.setPhase("p2p_save", 96)
+				job.finish("p2p", fpMeta.Hash, fpMeta.Ext, res.PeerID, res.PeerName)
+				return
+			}
 			cm := cacheMeta(track, quality, ext)
 			if res.CrossSource {
 				// 跨源取回的是对端另一音源的音频：登记对端真实的音质/码率与按内容判断的后缀。
@@ -1021,13 +1055,14 @@ func (s *Server) runPrepare(job *Job, track model.Track, quality string) {
 				if res.Meta.Bitrate > 0 {
 					cm.Bitrate = res.Meta.Bitrate
 				}
-				ext = cache.SniffExt(res.Data, ext)
 				cm.Ext = ext
 			}
 			meta, aerr := s.d.Cache.Add(res.Data, cm)
 			if aerr == nil {
 				_ = s.d.Lib.SetTrackCache(track.Key, meta.Hash, cm.Quality)
 				s.noteDownload("p2p", meta.Size)
+				s.cacheFingerprintAsync(meta.Hash, res.Data, ext)
+				s.RefreshSeedWhitelist()
 				s.d.P2P.PublishAsync() // 取到即做种：更新并重新发布目录
 				if res.CrossSource {
 					job.set(func(j *Job) {
@@ -1057,6 +1092,17 @@ func (s *Server) runPrepare(job *Job, track model.Track, quality string) {
 		return
 	}
 	job.setPhase("saving", 94)
+	if fpMeta, fpOK := s.matchFingerprintAlias(track, quality, data, ext); fpOK {
+		_ = s.d.Lib.SetTrackCache(track.Key, fpMeta.Hash, fpMeta.Quality)
+		s.noteDownload("online", fpMeta.Size)
+		s.RefreshSeedWhitelist()
+		if s.d.P2P != nil {
+			s.d.P2P.PublishAsync()
+		}
+		job.setNote("已通过音频指纹复用本机同曲缓存")
+		job.finish("online", fpMeta.Hash, fpMeta.Ext, "", "")
+		return
+	}
 	cm := cacheMeta(track, quality, ext)
 	if fbSource != "" && bitrate > 0 {
 		cm.Bitrate = bitrate
@@ -1072,6 +1118,8 @@ func (s *Server) runPrepare(job *Job, track model.Track, quality string) {
 	}
 	_ = s.d.Lib.SetTrackCache(track.Key, meta.Hash, quality)
 	s.noteDownload("online", meta.Size)
+	s.cacheFingerprintAsync(meta.Hash, data, ext)
+	s.RefreshSeedWhitelist()
 	if s.d.P2P != nil {
 		s.d.P2P.PublishAsync()
 	}

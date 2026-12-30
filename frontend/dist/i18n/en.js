@@ -725,5 +725,21 @@ window.I18N_DICTS.en = {
   "尚未发布，启动后会自动发布本机曲库": "Not published yet; your library will be published automatically after startup",
   "做种已关闭，其他节点无法从本机取歌，也不会增加流量积分": "Seeding is off; peers cannot fetch from this device and no traffic points are earned",
   "当前不在做种时段，音频上传已暂停，不会增加流量积分": "Outside seeding hours; audio uploads are paused and no traffic points are earned",
-  "正在做种，可为其他节点供源并累积流量积分": "Seeding is active; serving peers and earning traffic points"
+  "正在做种，可为其他节点供源并累积流量积分": "Seeding is active; serving peers and earning traffic points",
+  "今日上传": "Uploaded today",
+  "今日积分": "Points today",
+  "今日服务节点": "Peers served today",
+  "仅共享白名单歌单": "Only share whitelisted playlists",
+  "白名单包含本地曲库": "Include local library in whitelist",
+  "关闭时共享全部本机缓存与本地曲库": "Off: share all local cache and local library",
+  "开启后本地曲库文件也会加入做种白名单": "When on, local library files are also whitelisted for seeding",
+  "白名单允许做种 {n} 首音频（在歌单详情点「允许做种」加入）": "Whitelist allows {n} audio tracks for seeding (use Allow seeding on playlist details)",
+  "允许做种": "Allow seeding",
+  "已允许做种": "Seeding allowed",
+  "已加入做种白名单": "Added to seeding whitelist",
+  "已移出做种白名单": "Removed from seeding whitelist",
+  "该歌单已在做种白名单，点击移除（需开启「仅共享白名单歌单」）": "This playlist is whitelisted for seeding; click to remove (requires Only share whitelisted playlists)",
+  "只允许该歌单的歌曲参与做种分享（需开启「仅共享白名单歌单」）": "Allow only this playlist's tracks to be seeded (requires Only share whitelisted playlists)",
+  "做种白名单": "Seeding whitelist",
+  "默认不开启做种时段（全天做种）；上传限速只限制音乐音频做种流量。开启做种时段后，时段外会暂停音乐音频上传，且不会增加流量积分；目录、歌单与更新包不受影响。跨午夜可填写如 23:00 → 07:00。开启白名单后仅共享白名单歌单和（可选）本地曲库里的音乐，其余缓存不会上传给其他节点。": "Seeding hours are off by default (all-day seeding); the upload limit only applies to audio seeding traffic. When seeding hours are enabled, audio uploads pause outside the window and earn no traffic points; catalogs, playlists, and update packages are unaffected. Overnight ranges like 23:00 → 07:00 are supported. With the whitelist enabled, only whitelisted playlists and (optionally) the local library are shared; other cached tracks are not uploaded to peers."
 };

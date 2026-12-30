@@ -6,7 +6,6 @@ import (
 	"musicnet/internal/artist"
 )
 
-
 func TestSanitizeSharedActivityLimits(t *testing.T) {
 	in := artist.Activity{
 		Name:   "  周杰伦  ",

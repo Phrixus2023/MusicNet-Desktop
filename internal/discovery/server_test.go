@@ -2,24 +2,44 @@ package discovery
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/hex"
 	"net"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
-	"yaocore/node/identity"
-	"yaocore/node/meeting"
-	"yaocore/node/stun"
+	yaomeeting "musicnet/internal/hostcore/yaomeeting"
+	yaostun "musicnet/internal/hostcore/yaostun"
 )
+
+// testIdentity 是 discovery 单测用的确定性身份，不拉起宿主进程。
+type testIdentity struct {
+	pub  ed25519.PublicKey
+	priv ed25519.PrivateKey
+	id   string
+}
+
+func newTestIdentity(t *testing.T) *testIdentity {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatalf("ed25519: %v", err)
+	}
+	nid := yaomeeting.NodeIDFromPub(pub)
+	return &testIdentity{pub: pub, priv: priv, id: hex.EncodeToString(nid[:])}
+}
+
+func (i *testIdentity) NodeIDHex() string         { return i.id }
+func (i *testIdentity) Ed25519PublicKey() []byte  { return append([]byte(nil), i.pub...) }
+func (i *testIdentity) PowNonceValue() uint64     { return 0 }
+func (i *testIdentity) SignMsg(msg []byte) []byte { return ed25519.Sign(i.priv, msg) }
 
 func testCard(t *testing.T, note string) string {
 	t.Helper()
-	id, err := identity.Generate()
-	if err != nil {
-		t.Fatalf("identity: %v", err)
-	}
-	card, err := meeting.Make(id, []string{"udp/8.8.8.8:23456"}, "TestNode", note)
+	id := newTestIdentity(t)
+	card, err := yaomeeting.Make(id, []string{"udp/8.8.8.8:23456"}, "TestNode", note)
 	if err != nil {
 		t.Fatalf("meeting.Make: %v", err)
 	}
@@ -118,7 +138,7 @@ func TestIndexBloomLocatesCandidatePeer(t *testing.T) {
 	if len(resp.Peers) != 1 || resp.Peers[0].NodeID == "" || resp.Peers[0].Name != "TestNode" {
 		t.Fatalf("unexpected index peers: %+v", resp.Peers)
 	}
-	cardAObj, _ := meeting.DecodeCard(cardA)
+	cardAObj, _ := yaomeeting.DecodeCard(cardA)
 	if !strings.EqualFold(resp.Peers[0].NodeID, cardAObj.NodeID) {
 		t.Fatalf("unexpected node id: %s", resp.Peers[0].NodeID)
 	}
@@ -156,7 +176,7 @@ func TestSTUNBindingResponse(t *testing.T) {
 	}
 	defer clientConn.Close()
 
-	ext, err := stun.Query(clientConn, serverConn.LocalAddr().String(), 2*time.Second)
+	ext, err := yaostun.Query(clientConn, serverConn.LocalAddr().String(), 2*time.Second)
 	if err != nil {
 		t.Fatalf("stun.Query: %v", err)
 	}

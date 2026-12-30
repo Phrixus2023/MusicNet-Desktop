@@ -27,9 +27,23 @@ var (
 // 写 runtime.json 后返回客户端。ctx 取消时只停止租约保活，不强制杀宿主
 // （app-host 会在托管方失联 30s 后自动退出）。
 func EnsureLocal(ctx context.Context, runtimePath, homeDir, name string) (*Client, error) {
+	return EnsureLocalPort(ctx, runtimePath, homeDir, name, 0)
+}
+
+// EnsureLocalPort 同 EnsureLocal，可指定期望的 UDP 监听端口（0=随机）。
+// 先尝试指定端口；若宿主在该端口启动失败，退回随机端口再试一次。
+func EnsureLocalPort(ctx context.Context, runtimePath, homeDir, name string, udpPort int) (*Client, error) {
 	if c, err := probeRuntime(ctx, runtimePath); err == nil {
 		return c, nil
 	}
+	c, err := launchLocal(ctx, runtimePath, homeDir, name, udpPort)
+	if err != nil && udpPort != 0 {
+		return launchLocal(ctx, runtimePath, homeDir, name, 0)
+	}
+	return c, err
+}
+
+func launchLocal(ctx context.Context, runtimePath, homeDir, name string, udpPort int) (*Client, error) {
 	if err := os.MkdirAll(homeDir, 0o755); err != nil {
 		return nil, fmt.Errorf("创建宿主目录失败: %w", err)
 	}
@@ -46,7 +60,7 @@ func EnsureLocal(ctx context.Context, runtimePath, homeDir, name string) (*Clien
 		"apphost",
 		"-home", homeDir,
 		"-http", "127.0.0.1:0",
-		"-port", "0",
+		"-port", fmt.Sprintf("%d", udpPort),
 		"-lan=false",
 		"-role", "app",
 	}

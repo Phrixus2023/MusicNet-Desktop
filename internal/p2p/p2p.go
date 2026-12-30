@@ -32,6 +32,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -41,12 +42,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"yaocore/node/chunk"
-	"yaocore/node/dht"
-	"yaocore/node/identity"
-	"yaocore/node/mdns"
-	"yaocore/node/meeting"
-	nodepkg "yaocore/node/node"
+	"musicnet/internal/hostcore/yaochunk"
+	"musicnet/internal/hostcore/yaodht"
+	"musicnet/internal/hostcore/yaoidentity"
+	"musicnet/internal/hostcore/yaomeeting"
+	nodepkg "musicnet/internal/hostcore/yaonode"
 
 	"musicnet/internal/artist"
 	"musicnet/internal/cache"
@@ -54,14 +54,17 @@ import (
 )
 
 const (
-	manifestTTL          = 2 * time.Hour
-	refreshEvery         = 25 * time.Minute
-	catalogFreshFor      = 60 * time.Second
-	catalogLookupBudget  = 1200 * time.Millisecond
-	catalogFailBackoff   = 15 * time.Second
-	catalogLookupWorkers = 8
-	maxCatalogBytes      = 8 << 20
-	maxTrackBytes        = cache.MaxTrackBytes
+	manifestTTL  = 2 * time.Hour
+	refreshEvery = 25 * time.Minute
+	// audioPartRepublishAfter：音频分段上次发布不足该时长时，下次发布直接复用其清单与块索引（
+	// TTL 2 小时，留出 45 分钟安全余量），只重新发布新增/变更的分段。
+	audioPartRepublishAfter = 75 * time.Minute
+	catalogFreshFor         = 60 * time.Second
+	catalogLookupBudget     = 1200 * time.Millisecond
+	catalogFailBackoff      = 15 * time.Second
+	catalogLookupWorkers    = 8
+	maxCatalogBytes         = 8 << 20
+	maxTrackBytes           = cache.MaxTrackBytes
 	// maxPartBytes 与缓存分段大小一致：16MB 一段 → 512 个 32KB 块，
 	// chunk 清单约 34KB，仍在单帧 RPC 预算（≈44KB）内。
 	maxPartBytes = cache.PartSize
@@ -231,11 +234,13 @@ type Status struct {
 	DiscoveryRelayAt    int64  `json:"discovery_relay_at,omitempty"`
 	DiscoveryRelayError string `json:"discovery_relay_error,omitempty"`
 	// 做种限速与时段状态（详见 seedcontrol.go）。
-	SeedUploadLimitKB   int    `json:"seed_upload_limit_kb"`
-	SeedScheduleEnabled bool   `json:"seed_schedule_enabled"`
-	SeedScheduleStart   string `json:"seed_schedule_start,omitempty"`
-	SeedScheduleEnd     string `json:"seed_schedule_end,omitempty"`
-	SeedScheduleActive  bool   `json:"seed_schedule_active"`
+	SeedUploadLimitKB    int    `json:"seed_upload_limit_kb"`
+	SeedScheduleEnabled  bool   `json:"seed_schedule_enabled"`
+	SeedScheduleStart    string `json:"seed_schedule_start,omitempty"`
+	SeedScheduleEnd      string `json:"seed_schedule_end,omitempty"`
+	SeedScheduleActive   bool   `json:"seed_schedule_active"`
+	SeedWhitelistEnabled bool   `json:"seed_whitelist_enabled"`
+	SeedWhitelistCount   int    `json:"seed_whitelist_count"`
 }
 
 // Provider 表示“某个在线节点拥有这首歌”。
@@ -365,6 +370,13 @@ type Service struct {
 	audioTouchMu        sync.Mutex
 	audioTouch          map[string]int64
 
+	// 做种白名单：仅允许白名单歌单（及可选本地曲库）的音频哈希对外供块与发布。
+	seedWhitelistMu      sync.RWMutex
+	seedWhitelistEnabled bool
+	seedAllowedHashes    map[string]bool
+	// 已发布音频分段的缓存（哈希 → 发布时间与供块索引），用于增量发布跳过未变更分段。
+	publishedParts map[string]*audioPartCache
+
 	publishMu    sync.Mutex
 	plPublishMu  sync.Mutex
 	actPublishMu sync.Mutex
@@ -376,6 +388,12 @@ type Service struct {
 	closed       chan struct{}
 	closeOnce    sync.Once
 	stopMDNS     func()
+
+	// 统一宿主按需供值回调（音频块懒加载）：本机回环 HTTP 地址与服务。
+	providerMu  sync.Mutex
+	providerSrv *http.Server
+	providerLn  net.Listener
+	providerURL string
 
 	// 贡献记录：本机发布出去的内容键 → 曲目信息；对端 FindValue 取走时记一笔并计积分。
 	serveKeysMu sync.RWMutex
@@ -479,6 +497,9 @@ func (p *audioDiskPublisher) Publish(key string, value []byte, ttl time.Duration
 		if _, ok := p.chunks[dht.StoreKey(key)]; !ok {
 			return 0, fmt.Errorf("未登记音频块: %s", key)
 		}
+		if p.base != nil && p.base.s != nil {
+			p.base.s.registerProvider(key)
+		}
 		return 1, nil
 	}
 	return p.base.Publish(key, value, ttl)
@@ -512,8 +533,8 @@ func (s *Service) handleLocalAudioFindValue(fromNode string, msg []byte) bool {
 	if !ok {
 		return false
 	}
-	// 关闭做种或不在做种时段时，不再响应音频请求，让对端自动回退到其它节点 / 在线音源。
-	if !s.canServeAudioNow() {
+	// 关闭做种、不在做种时段或不在做种白名单时，不再响应音频请求，让对端自动回退到其它节点 / 在线音源。
+	if !s.canServeAudioNow() || !s.audioTrackAllowed(ref.trackHash) {
 		return true
 	}
 	select {
@@ -568,10 +589,10 @@ func New(cfg Config, id *identity.Identity) (*Service, error) {
 	}
 	_ = os.WriteFile(filepath.Join(cfg.Dir, "card.txt"), []byte(cardText+"\n"), 0o644)
 
-	store := dht.NewStore()
+	store := dht.NewStoreFor(id.HostClient())
 	store.SetMaxEntries(131072)
 	store.SetMaxBytes(512 << 20)
-	br := dht.NewBridge(id.NodeIDHex(), &nodeSender{n: n}, dht.NewTable(id.NodeID), store)
+	br := dht.NewBridge(id.NodeIDHex(), &nodeSender{n: n}, nil, store)
 
 	params := dht.DefaultLookupParams()
 	params.Timeout = 3 * time.Second
@@ -597,6 +618,7 @@ func New(cfg Config, id *identity.Identity) (*Service, error) {
 		closed:           make(chan struct{}),
 		seedLimiter:      newUploadLimiter(),
 		serveSem:         make(chan struct{}, seedAudioServeWorkers),
+		publishedParts:   map[string]*audioPartCache{},
 		audioTouch:       map[string]int64{},
 		serveKeys:        map[string]serveKeyTarget{},
 		pendingServes:    map[string]*pendingServe{},
@@ -612,6 +634,9 @@ func New(cfg Config, id *identity.Identity) (*Service, error) {
 	s.initHeat()
 	s.initNowPlaying()
 	s.initUpdate()
+	if err := s.startProviderServer(); err != nil {
+		s.cfg.Logf("[p2p] 按需供值回调未启用: %v", err)
+	}
 	go s.nowPlayingWorker()
 	// 把本机见面卡放进本地 DHT 存储：对端通过已建立的会话就能取到，不依赖 mDNS 一定能收包。
 	store.Put(dht.StoreKey(cardKey(id.NodeIDHex())), []byte(cardText), cardStoreTTL)
@@ -630,9 +655,8 @@ func New(cfg Config, id *identity.Identity) (*Service, error) {
 					go s.fetchPeerCard(ev.NodeID)
 				case "message":
 					br.Learn(ev.NodeID, ev.Addr)
-					if s.handleLocalAudioFindValue(ev.NodeID, ev.Message) {
-						continue
-					}
+					// DHT 的 FIND_VALUE 已由统一宿主处理；音频块经 /dht/provide
+					// 回调到本进程的 provider HTTP 供值，这里只保留取用记录旁路。
 					s.inspectServedMessage(ev.NodeID, ev.Message)
 					br.HandleMessage(ev.NodeID, ev.Message)
 				}
@@ -845,6 +869,9 @@ func (s *Service) Status() Status {
 	st.SeedScheduleStart = schedStart
 	st.SeedScheduleEnd = schedEnd
 	st.SeedScheduleActive = s.seedScheduleActive(time.Now())
+	wlOn, wlHashes := s.seedWhitelistState()
+	st.SeedWhitelistEnabled = wlOn
+	st.SeedWhitelistCount = len(wlHashes)
 	for _, p := range s.Peers() {
 		if p.Online {
 			online++
@@ -1212,7 +1239,7 @@ func (s *Service) keepaliveLoop() {
 // ---------- mDNS 局域网发现 ----------
 
 func (s *Service) startMDNS() {
-	stop, err := mdns.AnnounceID(s.identity.NodeIDHex(), s.cardText, 20*time.Second)
+	stop, err := s.identity.HostClient().MDNSAnnounce(context.Background(), s.identity.NodeIDHex(), s.cardText, 20*time.Second)
 	if err != nil {
 		s.cfg.Logf("[p2p] mDNS 通告未启用: %v", err)
 		return
@@ -1234,7 +1261,7 @@ func (s *Service) startMDNS() {
 }
 
 func (s *Service) browseOnce() {
-	found, err := mdns.Browse(1200 * time.Millisecond)
+	found, err := s.identity.HostClient().MDNSBrowse(context.Background(), 1200*time.Millisecond)
 	if err != nil {
 		return
 	}
@@ -1244,7 +1271,7 @@ func (s *Service) browseOnce() {
 		if d.Instance == self {
 			continue
 		}
-		card, err := meeting.DecodeCard(d.CardText)
+		card, err := meeting.DecodeCard(d.Card)
 		if err != nil || len(card.Addrs) == 0 || card.NodeID == self {
 			continue
 		}
@@ -3000,7 +3027,13 @@ func (s *Service) publishBlob(pub chunk.Publisher, owner, wantHash, name string,
 	if m.FileID != wantHash {
 		return fmt.Errorf("对象 %s 分块后整文件哈希不符", name)
 	}
-	if err := m.Sign(s.identity.Ed25519Seed[:]); err != nil {
+	if err := m.SignWith(func(body []byte) ([]byte, error) {
+		sig := s.identity.SignMsg(body)
+		if len(sig) == 0 {
+			return nil, fmt.Errorf("宿主签名不可用")
+		}
+		return sig, nil
+	}); err != nil {
 		return fmt.Errorf("清单签名失败: %w", err)
 	}
 	if onManifest != nil {
@@ -3045,6 +3078,19 @@ func (s *Service) PublishNow() error {
 		s.setPublishResult(0, err)
 		return err
 	}
+	// 做种白名单开启时，发布目录只包含允许共享的音频（过滤后重新序列化并按其哈希发布）。
+	if wlOn, allowed := s.seedWhitelistState(); wlOn {
+		filtered := make(map[string]*cache.Meta, len(cat.Tracks))
+		for k, m := range cat.Tracks {
+			if m != nil && allowed[m.Hash] {
+				filtered[k] = m
+			}
+		}
+		cat.Tracks = filtered
+		if nb, merr := json.Marshal(&cat); merr == nil {
+			catBytes = nb
+		}
+	}
 
 	blobs := 0
 	var failN int
@@ -3077,6 +3123,9 @@ func (s *Service) PublishNow() error {
 		target    serveKeyTarget
 	}
 	seen := map[string]bool{}
+	serveKeys := map[string]serveKeyTarget{}
+	audioServe := map[string]audioChunkRef{}
+	reused := 0
 	var jobs []publishPart
 	for _, m := range cat.Tracks {
 		if m == nil {
@@ -3092,13 +3141,21 @@ func (s *Service) PublishNow() error {
 				continue
 			}
 			seen[p.Hash] = true
+			if cached := s.publishedParts[p.Hash]; cached != nil && time.Since(cached.at) < audioPartRepublishAfter {
+				for k, v := range cached.serve {
+					serveKeys[k] = v
+				}
+				for k, v := range cached.audio {
+					audioServe[k] = v
+				}
+				reused++
+				continue
+			}
 			jobs = append(jobs, publishPart{trackHash: m.Hash, part: p, target: target})
 		}
 	}
 
 	const publishWorkers = 2
-	serveKeys := map[string]serveKeyTarget{}
-	audioServe := map[string]audioChunkRef{}
 	var resMu sync.Mutex
 	jobsCh := make(chan publishPart)
 	workerN := publishWorkers
@@ -3165,6 +3222,7 @@ func (s *Service) PublishNow() error {
 				for k, v := range pendingAudio {
 					audioServe[k] = v
 				}
+				s.publishedParts[p.Hash] = &audioPartCache{at: time.Now(), serve: localServe, audio: pendingAudio}
 				blobs++
 				resMu.Unlock()
 			}
@@ -3208,7 +3266,11 @@ func (s *Service) PublishNow() error {
 		}
 	}
 	s.setCatalogIndex(keys)
-	s.cfg.Logf("[p2p] 已发布曲目索引 + %d 个音频分段", blobs-1)
+	if reused > 0 {
+		s.cfg.Logf("[p2p] 已发布曲目索引 + %d 个音频分段（复用 %d 个未变更分段，本次发布 %d 个对象）", blobs-1, reused, blobs)
+	} else {
+		s.cfg.Logf("[p2p] 已发布曲目索引 + %d 个音频分段", blobs-1)
+	}
 	return nil
 }
 
@@ -3238,6 +3300,7 @@ func (s *Service) Stop() {
 		if s.stopMDNS != nil {
 			s.stopMDNS()
 		}
+		s.stopProviderServer()
 		s.node.Close()
 	})
 }

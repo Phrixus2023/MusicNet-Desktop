@@ -13,10 +13,7 @@ func TestPublishAndFetchDeviceSyncSnapshot(t *testing.T) {
 	root := t.TempDir()
 	mk := func(name string) (*Service, *cache.Store) {
 		dir := filepath.Join(root, name)
-		id, err := EnsureIdentity(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
+		id := testIdentity(t)
 		store, err := cache.Open(filepath.Join(dir, "share"), id.NodeIDHex())
 		if err != nil {
 			t.Fatal(err)
