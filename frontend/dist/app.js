@@ -6600,7 +6600,10 @@
       closeAllDropdowns(dd);
     });
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') { closeLangMenu(); closeStyleMenu(); closeEqMenu(); closeAllDropdowns(); }
+      if (e.key === 'Escape') {
+        closeLangMenu(); closeStyleMenu(); closeEqMenu(); closeAllDropdowns();
+        if (S.miniMode && !S.modal) setMiniMode(false);
+      }
     });
     view.addEventListener('input', (e) => {
       if (e.target.id === 'peer-card') S.p2p.cardInput = e.target.value;
@@ -6703,6 +6706,10 @@
     if (pMini) {
       pMini.innerHTML = ICON.chevronDown;
       pMini.addEventListener('click', () => setMiniMode(!S.miniMode));
+    }
+    const miniExit = $('#mini-exit');
+    if (miniExit) {
+      miniExit.addEventListener('click', (e) => { e.stopPropagation(); setMiniMode(false); });
     }
     let savedMini = false;
     try { savedMini = localStorage.getItem('musicnet.miniMode') === '1'; } catch (_) { /* ignore */ }

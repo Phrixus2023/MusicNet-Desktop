@@ -744,6 +744,8 @@ window.I18N_DICTS.en = {
   "默认不开启做种时段（全天做种）；上传限速只限制音乐音频做种流量。开启做种时段后，时段外会暂停音乐音频上传，且不会增加流量积分；目录、歌单与更新包不受影响。跨午夜可填写如 23:00 → 07:00。开启白名单后仅共享白名单歌单和（可选）本地曲库里的音乐，其余缓存不会上传给其他节点。": "Seeding hours are off by default (all-day seeding); the upload limit only applies to audio seeding traffic. When seeding hours are enabled, audio uploads pause outside the window and earn no traffic points; catalogs, playlists, and update packages are unaffected. Overnight ranges like 23:00 → 07:00 are supported. With the whitelist enabled, only whitelisted playlists and (optionally) the local library are shared; other cached tracks are not uploaded to peers.",
   "迷你 / 桌面歌词模式": "Mini / desktop lyrics mode",
   "退出迷你 / 桌面歌词模式": "Exit mini / desktop lyrics mode",
+  "退出迷你模式（Esc）": "Exit mini mode (Esc)",
+  "退出迷你": "Exit mini",
   "响度均衡": "Loudness normalization",
   "响度均衡已开启": "Loudness normalization enabled",
   "响度均衡已关闭": "Loudness normalization disabled",

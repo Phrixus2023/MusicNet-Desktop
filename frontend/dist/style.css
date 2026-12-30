@@ -1968,6 +1968,18 @@ body.win-maximized:not([data-skin="smooth"]):not([data-skin="light"]) #app { bor
 /* ---------- 播放增强与迷你 / 桌面歌词模式 ---------- */
 .vol-tools #p-mini svg { width: 16px; height: 16px; transform: rotate(45deg); }
 .vol-tools #p-mini.on { color: var(--accent); background: rgba(61, 220, 151, .12); }
+.mini-exit {
+  display: none; position: fixed; top: 4px; right: 108px; z-index: 63;
+  align-items: center; gap: 5px; height: 28px; padding: 0 10px;
+  border: 1px solid var(--line-soft); border-radius: 8px;
+  background: var(--panel2); color: var(--text); font-size: 12px; font-weight: 600;
+  cursor: pointer; white-space: nowrap; --wails-draggable: no-drag;
+  transition: background .15s, border-color .15s;
+}
+.mini-exit:hover { background: var(--accent); border-color: var(--accent); color: #08110d; }
+.mini-exit svg { width: 14px; height: 14px; display: block; }
+body.mini-mode .mini-exit { display: inline-flex; }
+body.mini-mode:not(.desktop) .mini-exit { right: 10px; }
 .eq-menu-group-title { padding: 10px 8px 4px; margin-top: 4px; border-top: 1px solid var(--line-soft); font-size: 11.5px; color: var(--dim); }
 .eq-extra { display: flex; align-items: center; gap: 8px; }
 .eq-extra-val { margin-left: auto; font-size: 11px; color: var(--dim); font-weight: 500; }
@@ -1992,7 +2004,7 @@ body.mini-mode .ctrl-row { gap: 10px; }
 body.mini-mode .ctrl-row .icon-btn { width: 30px; height: 30px; }
 body.mini-mode .play-btn { width: 38px; height: 38px; }
 body.mini-mode .seek-row { padding: 0 12px; top: 6px; }
-body.mini-mode .win-drag { display: block; left: 0; right: 90px; height: 30px; background: transparent; }
+body.mini-mode .win-drag { display: block; left: 0; right: 190px; height: 30px; background: transparent; }
 body.mini-mode .win-ctrls { top: 2px; right: 4px; transform: scale(.86); transform-origin: top right; }
 body.mini-mode .sm-wave, body.mini-mode .badge.origin { display: none; }
 
