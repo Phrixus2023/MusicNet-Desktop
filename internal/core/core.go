@@ -10,6 +10,7 @@ import (
 	"musicnet/internal/artist"
 	"musicnet/internal/cache"
 	"musicnet/internal/config"
+	"musicnet/internal/devicesync"
 	"musicnet/internal/library"
 	"musicnet/internal/p2p"
 	"musicnet/internal/server"
@@ -69,19 +70,20 @@ func localPlaylistsFunc(lib *library.Library) func() ([]p2p.SharedPlaylist, erro
 
 // App 持有全部运行时组件。
 type App struct {
-	DataDir  string
-	Settings *config.Store
-	Lib      *library.Library
-	Cache    *cache.Store
-	Src      *source.Manager
-	P2P      *p2p.Service
-	Server   *server.Server
+	DataDir    string
+	Settings   *config.Store
+	Lib        *library.Library
+	Cache      *cache.Store
+	Src        *source.Manager
+	P2P        *p2p.Service
+	DeviceSync *devicesync.Service
+	Server     *server.Server
 }
 
 // Start 初始化数据目录、曲库、缓存、Yao 节点与 HTTP 服务。
 func Start(o Options) (*App, error) {
 	if o.Version == "" {
-		o.Version = "0.1.102"
+		o.Version = "0.1.103"
 	}
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
@@ -150,6 +152,7 @@ func Start(o Options) (*App, error) {
 	}
 
 	var p2pSvc *p2p.Service
+	var syncSvc *devicesync.Service
 	var srv *server.Server
 	if !o.NoP2P {
 		discoveryURL := strings.TrimSpace(o.DiscoveryURL)
@@ -196,31 +199,60 @@ func Start(o Options) (*App, error) {
 			p2pSvc.PublishAsync()
 		}
 	}
+	if p2pSvc != nil {
+		syncSvc = devicesync.New(devicesync.Deps{
+			Lib:       lib,
+			Settings:  settings,
+			Transport: p2pSvc,
+			Logf:      o.Logf,
+			OnSettingsApplied: func(cur config.Settings) {
+				cacheStore.SetMaxBytes(cur.CacheLimitBytes())
+				p2pSvc.SetSeeding(cur.Seeding)
+				p2pSvc.SetShareNowPlaying(cur.ShareNowPlaying)
+				p2pSvc.SetDiscoveryURL(cur.DiscoveryURL)
+				if cur.Seeding {
+					p2pSvc.PublishAsync()
+				}
+			},
+			OnLibraryChanged: func() {
+				p2pSvc.PublishPlaylistsAsync()
+				if srv != nil {
+					srv.WarmActivityFeedAsync()
+				}
+			},
+		})
+	}
 
 	srv = server.New(server.Deps{
+		DataDir:         o.DataDir,
 		Version:         o.Version,
 		Lib:             lib,
 		Cache:           cacheStore,
 		Src:             src,
 		Artists:         artistSvc,
 		P2P:             p2pSvc,
+		DeviceSync:      syncSvc,
 		Settings:        settings,
 		DefaultCacheDir: defaultShareDir,
 		Logf:            o.Logf,
 	})
+	if syncSvc != nil {
+		syncSvc.Start()
+	}
 	// 后台识别缓存目录里已有的音乐文件并发布到 Yao 网络，不阻塞窗口启动。
 	srv.StartStartupScan()
 	// 动态后台预热：启动后提前拉取/合并收藏相关歌手的动态，打开「动态」页时直接命中缓存。
 	srv.StartActivityFeedWarm()
 
 	return &App{
-		DataDir:  o.DataDir,
-		Settings: settings,
-		Lib:      lib,
-		Cache:    cacheStore,
-		Src:      src,
-		P2P:      p2pSvc,
-		Server:   srv,
+		DataDir:    o.DataDir,
+		Settings:   settings,
+		Lib:        lib,
+		Cache:      cacheStore,
+		Src:        src,
+		P2P:        p2pSvc,
+		DeviceSync: syncSvc,
+		Server:     srv,
 	}, nil
 }
 
@@ -228,6 +260,9 @@ func Start(o Options) (*App, error) {
 func (a *App) Close() {
 	if a == nil {
 		return
+	}
+	if a.DeviceSync != nil {
+		a.DeviceSync.Close()
 	}
 	if a.P2P != nil {
 		a.P2P.Stop()

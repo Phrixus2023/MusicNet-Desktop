@@ -29,6 +29,7 @@ type Options struct {
 type peerRecord struct {
 	entry    PeerEntry
 	lastSeen time.Time
+	index    []byte // 节点上报的曲目摘要（布隆过滤器）；可为空
 }
 
 // Server 是内存态公网节点发现服务器。
@@ -63,6 +64,7 @@ func NewServer(opts Options) *Server {
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	s.mux.HandleFunc("GET /v1/config", s.handleConfig)
 	s.mux.HandleFunc("GET /v1/peers", s.handlePeers)
+	s.mux.HandleFunc("GET /v1/index", s.handleIndex)
 	s.mux.HandleFunc("POST /v1/announce", s.handleAnnounce)
 	return s
 }
@@ -204,6 +206,60 @@ func (s *Server) handlePeers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, PeersResponse{Peers: peers, TTLSeconds: int(s.opts.TTL / time.Second)})
 }
 
+// handleIndex 按曲目键在在线节点的布隆过滤器里筛选可能持有该曲目的节点。
+// 命中的节点仍是候选（布隆过滤器可能误判），客户端取到目录后再校验真实曲目键。
+func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	key := strings.TrimSpace(r.URL.Query().Get("key"))
+	if key == "" {
+		writeErr(w, http.StatusBadRequest, "缺少曲目键")
+		return
+	}
+	if len(key) > 512 {
+		writeErr(w, http.StatusBadRequest, "曲目键过长")
+		return
+	}
+	exclude := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("exclude")))
+	limit := 32
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			limit = v
+		}
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	now := s.now()
+	s.mu.Lock()
+	s.pruneLocked(now)
+	out := make([]IndexPeer, 0)
+	for _, rec := range s.peers {
+		if exclude != "" && strings.ToLower(rec.entry.NodeID) == exclude {
+			continue
+		}
+		if len(rec.index) == 0 || !BloomContains(rec.index, key) {
+			continue
+		}
+		out = append(out, IndexPeer{
+			NodeID: rec.entry.NodeID, Name: rec.entry.Name, LastSeen: rec.entry.LastSeen,
+		})
+	}
+	s.mu.Unlock()
+	// 与 peersLocked 一致：最近心跳优先，其次按 node_id 固定顺序。
+	for i := 1; i < len(out); i++ {
+		for j := i; j > 0; j-- {
+			a, b := out[j-1], out[j]
+			if a.LastSeen > b.LastSeen || (a.LastSeen == b.LastSeen && a.NodeID <= b.NodeID) {
+				break
+			}
+			out[j-1], out[j] = out[j], out[j-1]
+		}
+	}
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	writeJSON(w, http.StatusOK, IndexResponse{Peers: out})
+}
+
 func truncateRunes(s string, max int) string {
 	if max <= 0 {
 		return ""
@@ -251,6 +307,11 @@ func (s *Server) handleAnnounce(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := strings.ToLower(card.NodeID)
+	idx, err := DecodeIndex(req.Index)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "曲目摘要格式错误")
+		return
+	}
 	entry := PeerEntry{
 		NodeID: id,
 		Card:   cardText,
@@ -269,7 +330,7 @@ func (s *Server) handleAnnounce(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	entry.LastSeen = now.UnixMilli()
-	s.peers[id] = &peerRecord{entry: entry, lastSeen: now}
+	s.peers[id] = &peerRecord{entry: entry, lastSeen: now, index: idx}
 	peers := s.peersLocked(id, MaxPeersPerResponse)
 	s.mu.Unlock()
 

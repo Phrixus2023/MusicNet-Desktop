@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 // 音质档位（与 music-lib 的规范值一致）。
@@ -48,6 +49,35 @@ type Settings struct {
 	// ShareNowPlaying 控制是否把本机当前正在播放的曲目摘要（只含歌名/歌手/专辑/封面）
 	// 发布到 Yao 网络，供其他节点在「共享歌单 → 正在听」里查看。
 	ShareNowPlaying bool `json:"share_now_playing"`
+	// UpdatedAt 是设置最后修改时间（用于自有设备间设置同步的冲突比较）。
+	UpdatedAt int64 `json:"updated_at,omitempty"`
+	// DeviceSyncEnabled 控制是否开启自有设备间同步（收藏、歌单与可同步设置）。
+	DeviceSyncEnabled bool `json:"device_sync_enabled,omitempty"`
+	// DeviceSyncKey 是自有设备间共享的同步码（base64url 32 字节密钥，仅凭此码才能解密同步内容）。
+	DeviceSyncKey string `json:"device_sync_key,omitempty"`
+}
+
+// SyncSettings 是会在自有设备间同步的设置子集。
+// 缓存目录、本地曲库文件夹等与具体设备路径相关的字段不参与同步。
+type SyncSettings struct {
+	Quality         string  `json:"quality"`
+	Platform        string  `json:"platform"`
+	P2PEnabled      bool    `json:"p2p_enabled"`
+	Seeding         bool    `json:"seeding"`
+	CacheLimitGB    float64 `json:"cache_limit_gb,omitempty"`
+	Language        string  `json:"language,omitempty"`
+	DiscoveryURL    string  `json:"discovery_url"`
+	ShareNowPlaying bool    `json:"share_now_playing"`
+	UpdatedAt       int64   `json:"updated_at"`
+}
+
+// SyncView 提取可跨设备同步的设置。
+func (s Settings) SyncView() SyncSettings {
+	return SyncSettings{
+		Quality: s.Quality, Platform: s.Platform, P2PEnabled: s.P2PEnabled, Seeding: s.Seeding,
+		CacheLimitGB: s.CacheLimitGB, Language: s.Language, DiscoveryURL: s.DiscoveryURL,
+		ShareNowPlaying: s.ShareNowPlaying, UpdatedAt: s.UpdatedAt,
+	}
 }
 
 // CacheLimitBytes 把 GB 上限换算为字节数；0 表示不限。
@@ -118,6 +148,7 @@ func normalize(s Settings) Settings {
 		s.Language = d.Language
 	}
 	s.DiscoveryURL = strings.TrimSpace(s.DiscoveryURL)
+	s.DeviceSyncKey = strings.TrimSpace(s.DeviceSyncKey)
 	if len(s.LibraryDirs) > 0 {
 		seen := map[string]bool{}
 		out := make([]string, 0, len(s.LibraryDirs))
@@ -150,9 +181,53 @@ func (s *Store) Get() Settings {
 func (s *Store) Update(fn func(*Settings)) (Settings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	prev := s.cur
 	fn(&s.cur)
 	s.cur = normalize(s.cur)
+	// 只有可同步设置实际变化时才更新同步时间戳；切换设备同步开关/同步码不应覆盖其他设备的设置。
+	if !sameSyncable(prev, s.cur) {
+		s.bumpUpdatedAtLocked()
+	}
 	return s.cur, s.saveLocked()
+}
+
+func sameSyncable(a, b Settings) bool {
+	av, bv := a.SyncView(), b.SyncView()
+	av.UpdatedAt, bv.UpdatedAt = 0, 0
+	return av == bv
+}
+
+func (s *Store) bumpUpdatedAtLocked() {
+	now := time.Now().UnixMilli()
+	if now <= s.cur.UpdatedAt {
+		now = s.cur.UpdatedAt + 1
+	}
+	s.cur.UpdatedAt = now
+}
+
+// ApplySync 在远程设置时间更新时应用可跨设备同步的设置子集；
+// 缓存目录、本地曲库目录、GD API 等设备本地字段保持不变。
+func (s *Store) ApplySync(v SyncSettings) (Settings, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v.UpdatedAt <= 0 || v.UpdatedAt <= s.cur.UpdatedAt {
+		return s.cur, false, nil
+	}
+	next := s.cur
+	next.Quality = v.Quality
+	next.Platform = v.Platform
+	next.P2PEnabled = v.P2PEnabled
+	next.Seeding = v.Seeding
+	next.CacheLimitGB = v.CacheLimitGB
+	next.Language = v.Language
+	next.DiscoveryURL = v.DiscoveryURL
+	next.ShareNowPlaying = v.ShareNowPlaying
+	next.UpdatedAt = v.UpdatedAt
+	s.cur = normalize(next)
+	if err := s.saveLocked(); err != nil {
+		return s.cur, false, err
+	}
+	return s.cur, true, nil
 }
 
 func (s *Store) saveLocked() error {

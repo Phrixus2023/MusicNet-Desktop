@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,6 +87,58 @@ func TestServerAnnouncePeersAndExpiry(t *testing.T) {
 	}
 	if _, err := client.Announce(ctx, "not-a-card"); err == nil {
 		t.Fatal("expected invalid card to be rejected")
+	}
+}
+
+func TestIndexBloomLocatesCandidatePeer(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	srv := NewServer(Options{TTL: 30 * time.Second})
+	srv.now = func() time.Time { return now }
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	client := NewClient(ts.URL)
+	ctx := context.Background()
+
+	cardA := testCard(t, "MusicNet 音乐缓存节点")
+	cardB := testCard(t, "MusicNet 音乐缓存节点")
+	idxA := BuildBloomIndex([]string{"kuwo:1", "netease:2", "local:abc"})
+	if len(idxA) != IndexBytes {
+		t.Fatalf("unexpected bloom size: %d", len(idxA))
+	}
+	if _, err := client.AnnounceWithIndex(ctx, cardA, idxA); err != nil {
+		t.Fatalf("announce A: %v", err)
+	}
+	if _, err := client.AnnounceWithIndex(ctx, cardB, BuildBloomIndex([]string{"qq:9"})); err != nil {
+		t.Fatalf("announce B: %v", err)
+	}
+	resp, err := client.LocateIndex(ctx, "netease:2", "", 10)
+	if err != nil {
+		t.Fatalf("LocateIndex: %v", err)
+	}
+	if len(resp.Peers) != 1 || resp.Peers[0].NodeID == "" || resp.Peers[0].Name != "TestNode" {
+		t.Fatalf("unexpected index peers: %+v", resp.Peers)
+	}
+	cardAObj, _ := meeting.DecodeCard(cardA)
+	if !strings.EqualFold(resp.Peers[0].NodeID, cardAObj.NodeID) {
+		t.Fatalf("unexpected node id: %s", resp.Peers[0].NodeID)
+	}
+	miss, err := client.LocateIndex(ctx, "kuwo:404", "", 10)
+	if err != nil {
+		t.Fatalf("LocateIndex miss: %v", err)
+	}
+	if len(miss.Peers) != 0 {
+		t.Fatalf("expected no candidate for unknown key, got %+v", miss.Peers)
+	}
+	if _, err := client.AnnounceWithIndex(ctx, cardB, []byte("bad-index")); err == nil {
+		t.Fatal("expected malformed index to be rejected")
+	}
+	now = now.Add(31 * time.Second)
+	expired, err := client.LocateIndex(ctx, "netease:2", "", 10)
+	if err != nil {
+		t.Fatalf("LocateIndex after expiry: %v", err)
+	}
+	if len(expired.Peers) != 0 {
+		t.Fatalf("expected expired index peers removed, got %+v", expired.Peers)
 	}
 }
 

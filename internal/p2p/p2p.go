@@ -38,6 +38,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"yaocore/node/chunk"
@@ -325,6 +326,11 @@ type Service struct {
 	discRelayID    string
 	discRelayAt    int64
 	discRelayErr   string
+	discKick       chan struct{}
+
+	// 本机曲目摘要（布隆过滤器），随公网发现登记一起上报；只含曲目键的哈希位图，不含曲目名称。
+	indexMu      sync.RWMutex
+	catalogIndex []byte
 
 	store          *dht.Store
 	mu             sync.Mutex
@@ -573,6 +579,7 @@ func New(cfg Config, id *identity.Identity) (*Service, error) {
 		pubCh:            make(chan struct{}, 1),
 		pubListCh:        make(chan struct{}, 1),
 		actPubCh:         make(chan struct{}, 1),
+		discKick:         make(chan struct{}, 1),
 		closed:           make(chan struct{}),
 		serveKeys:        map[string]serveKeyTarget{},
 		pendingServes:    map[string]*pendingServe{},
@@ -1998,7 +2005,27 @@ func (s *Service) cachedCatalogForLookup(id string) *cache.Catalog {
 // 无命中时快速回落在在线音源，避免逐个节点串行超时导致检索很久。
 func (s *Service) FindProviders(key string) []Provider {
 	ids := s.lookupPeerIDs()
-	cats, pending := s.loadCatalogs(ids)
+	// 0) 先只看各节点已在内存里的目录缓存，不发起网络请求。
+	//    过期目录后台刷新，冷目录留到下一步按摘要索引筛选后再拉取。
+	cats := make(map[string]*cache.Catalog, len(ids))
+	now := time.Now()
+	for _, id := range ids {
+		s.mu.Lock()
+		p := s.peers[id]
+		if p == nil {
+			s.mu.Unlock()
+			continue
+		}
+		cat := p.catalog
+		stale := cat != nil && now.Sub(p.catalogAt) >= catalogFreshFor
+		s.mu.Unlock()
+		if cat != nil {
+			cats[id] = cat
+			if stale {
+				s.refreshCatalogAsync(id)
+			}
+		}
+	}
 	type hit struct {
 		p        Provider
 		online   bool
@@ -2039,8 +2066,38 @@ func (s *Service) FindProviders(key string) []Provider {
 		return hits
 	}
 	hits := collect()
-	if len(hits) == 0 && pending != nil {
-		cats = waitCatalogResults(cats, pending, catalogLookupBudget)
+	if len(hits) == 0 {
+		// 1) 缓存里没有命中时，先查发现服务器的曲目摘要索引，只拉取可能持有该曲目的节点目录。
+		//    旧版发现服务器没有索引接口时返回 nil，自动回落到下面的全量拉取。
+		candidates := s.locateIndexCandidates(key)
+		if len(candidates) > 0 {
+			known := make(map[string]bool, len(ids))
+			for _, id := range ids {
+				known[id] = true
+			}
+			candIDs := make([]string, 0, len(candidates))
+			for _, id := range candidates {
+				if known[id] && cats[id] == nil {
+					candIDs = append(candIDs, id)
+				}
+			}
+			if len(candIDs) > 0 {
+				ccats, pending := s.loadCatalogs(candIDs)
+				ccats = waitCatalogResults(ccats, pending, catalogLookupBudget)
+				for id, cat := range ccats {
+					if cat != nil {
+						cats[id] = cat
+					}
+				}
+				hits = collect()
+			}
+		}
+	}
+	if len(hits) == 0 {
+		// 2) 没有索引候选或候选未命中时，保留原有的全量并行拉取逻辑（兼容旧发现服务器与跨源同曲匹配）。
+		allCats, pending := s.loadCatalogs(ids)
+		allCats = waitCatalogResults(allCats, pending, catalogLookupBudget)
+		cats = allCats
 		hits = collect()
 	}
 	// 同一资源优先局域网直连节点，其次活跃会话，再按最近活跃时间与节点 ID 排序。
@@ -2181,7 +2238,25 @@ func (s *Service) FetchTrackWithSink(q TrackQuery, progress TrackProgress, sink 
 		return nil, nil
 	}
 	var errs []string
-	for _, hit := range providers {
+	for _, group := range groupProvidersByTrack(providers) {
+		if len(group) > 1 {
+			data, usedID, usedName, err := s.fetchMetaFromPeersParallel(group, progress, sink)
+			if err != nil {
+				ids := make([]string, 0, len(group))
+				for _, g := range group {
+					ids = append(ids, shortID(g.PeerID))
+				}
+				errs = append(errs, strings.Join(ids, "+")+": "+err.Error())
+				continue
+			}
+			first := group[0]
+			if s.peerLANReachable(usedID, localSubnetSet()) {
+				s.cfg.Logf("[p2p] 局域网直连命中 %s（%s）", usedName, shortID(usedID))
+			}
+			s.cfg.Logf("[p2p] 已从 %d 个节点并行取回 %s（%d 个提供节点）", len(group), first.Meta.Title, len(group))
+			return &FetchResult{Data: data, Meta: *first.Meta, PeerID: usedID, PeerName: usedName, CrossSource: first.CrossSource}, nil
+		}
+		hit := group[0]
 		data, err := s.fetchMetaFromPeer(hit.PeerID, hit.Meta, progress, sink)
 		if err != nil {
 			errs = append(errs, shortID(hit.PeerID)+": "+err.Error())
@@ -2196,6 +2271,388 @@ func (s *Service) FetchTrackWithSink(q TrackQuery, progress TrackProgress, sink 
 		return nil, fmt.Errorf("在线节点取回失败（%s）", strings.Join(errs, "; "))
 	}
 	return nil, nil
+}
+
+// groupProvidersByTrack 把音频内容完全相同的提供节点分到一组（同 Meta.Hash 且分段结构一致），
+// 同一组内可以并行拉取不同块；不同音源/不同编码的提供节点仍按原顺序依次回退。
+func groupProvidersByTrack(providers []Provider) [][]Provider {
+	var groups [][]Provider
+	indexByHash := map[string]int{}
+	for _, p := range providers {
+		if p.Meta == nil || !validMeta(p.Meta) {
+			groups = append(groups, []Provider{p})
+			continue
+		}
+		if idx, ok := indexByHash[p.Meta.Hash]; ok && samePartLayout(groups[idx][0].Meta, p.Meta) {
+			groups[idx] = append(groups[idx], p)
+			continue
+		}
+		indexByHash[p.Meta.Hash] = len(groups)
+		groups = append(groups, []Provider{p})
+	}
+	return groups
+}
+
+func samePartLayout(a, b *cache.Meta) bool {
+	if a == nil || b == nil || a.Hash != b.Hash || a.Size != b.Size || len(a.Parts) != len(b.Parts) {
+		return false
+	}
+	for i := range a.Parts {
+		if a.Parts[i].Hash != b.Parts[i].Hash || a.Parts[i].Size != b.Parts[i].Size {
+			return false
+		}
+	}
+	return true
+}
+
+type parallelPeer struct {
+	peer      Provider
+	fetch     fetchFn
+	manifests []*chunk.Manifest
+	fails     atomic.Int32
+}
+
+// fetchPeerManifests 取回并验证某个节点的全部音频分段清单（签名者必须是该节点本人）。
+func (s *Service) fetchPeerManifests(p Provider) ([]*chunk.Manifest, []byte, error) {
+	m := p.Meta
+	if m == nil || !validMeta(m) {
+		return nil, nil, errors.New("目录条目无效")
+	}
+	card := s.peerCard(p.PeerID)
+	if card == nil {
+		return nil, nil, errors.New("缺少该节点见面卡，无法验签")
+	}
+	pub, err := card.Ed25519PublicBytes()
+	if err != nil {
+		return nil, nil, fmt.Errorf("节点公钥无效: %w", err)
+	}
+	fetcher := fetchFn(s.fetchKeyFor(p.PeerID, false))
+	manifests := make([]*chunk.Manifest, len(m.Parts))
+	for i, part := range m.Parts {
+		man, err := chunk.FetchManifest(fetcher, part.Hash)
+		if err != nil {
+			return nil, nil, fmt.Errorf("取第 %d/%d 段清单失败: %w", i+1, len(m.Parts), err)
+		}
+		if man.Pub != p.PeerID || man.FileID != part.Hash || man.Size != part.Size {
+			return nil, nil, fmt.Errorf("第 %d/%d 段清单与目录不符", i+1, len(m.Parts))
+		}
+		if err := man.Verify(pub); err != nil {
+			return nil, nil, fmt.Errorf("第 %d/%d 段清单验签失败: %w", i+1, len(m.Parts), err)
+		}
+		if len(man.Chunks) == 0 {
+			return nil, nil, fmt.Errorf("第 %d/%d 段清单为空", i+1, len(m.Parts))
+		}
+		manifests[i] = man
+	}
+	return manifests, pub, nil
+}
+
+func manifestsCompatible(canonical, other []*chunk.Manifest) bool {
+	if len(canonical) != len(other) {
+		return false
+	}
+	for i := range canonical {
+		a, b := canonical[i], other[i]
+		if a.FileID != b.FileID || a.Size != b.Size || len(a.Chunks) != len(b.Chunks) {
+			return false
+		}
+		bsa, bsb := a.ChunkSize, b.ChunkSize
+		if bsa <= 0 {
+			bsa = chunk.ChunkSize
+		}
+		if bsb <= 0 {
+			bsb = chunk.ChunkSize
+		}
+		if bsa != bsb {
+			return false
+		}
+		for j := range a.Chunks {
+			if a.Chunks[j] != b.Chunks[j] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+type parallelBlockTask struct {
+	seq      int
+	partIdx  int
+	blockIdx int
+	key      string
+	hash     string
+}
+
+type parallelBlockResult struct {
+	seq     int
+	data    []byte
+	peerIdx int
+	err     error
+}
+
+// fetchMetaFromPeersParallel 从多个拥有同一音频内容的节点并行取块：
+// 先校验各节点清单，再把块分配给多个工作协程按轮转顺序向不同节点拉取，单块失败会自动换节点重试；
+// 收到的块按顺序写入 sink 与整曲缓冲，最后仍做逐块 SHA-256、逐段 SHA-256 与整曲 SHA-256 校验。
+func (s *Service) fetchMetaFromPeersParallel(providers []Provider, progress TrackProgress, sink TrackSink) ([]byte, string, string, error) {
+	if len(providers) < 2 {
+		return nil, "", "", errors.New("并行取回需要至少两个提供节点")
+	}
+	m := providers[0].Meta
+	if m == nil || !validMeta(m) {
+		return nil, "", "", errors.New("目录条目无效")
+	}
+	// 1) 先找到一个可用节点作为清单基准，再并行验证其他节点的清单。
+	var canonical *parallelPeer
+	var lastErr error
+	for _, p := range providers {
+		manifests, _, err := s.fetchPeerManifests(p)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		canonical = &parallelPeer{peer: p, fetch: fetchFn(s.fetchKeyFor(p.PeerID, false)), manifests: manifests}
+		break
+	}
+	if canonical == nil {
+		if lastErr == nil {
+			lastErr = errors.New("没有可用节点")
+		}
+		return nil, "", "", lastErr
+	}
+	active := []*parallelPeer{canonical}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, p := range providers {
+		if p.PeerID == canonical.peer.PeerID {
+			continue
+		}
+		p := p
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			manifests, _, err := s.fetchPeerManifests(p)
+			if err != nil || !manifestsCompatible(canonical.manifests, manifests) {
+				return
+			}
+			mu.Lock()
+			if len(active) < 4 { // 超过 4 个节点时收益有限，避免对播放流造成过多并发请求
+				active = append(active, &parallelPeer{peer: p, fetch: fetchFn(s.fetchKeyFor(p.PeerID, false)), manifests: manifests})
+			}
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	if len(active) < 2 {
+		// 其他节点清单不可用/不一致时退回单节点取回，避免破坏兼容性。
+		data, err := s.fetchMetaFromPeer(canonical.peer.PeerID, canonical.peer.Meta, progress, sink)
+		return data, canonical.peer.PeerID, canonical.peer.PeerName, err
+	}
+
+	// 2) 构建按顺序排列的块任务。
+	var tasks []parallelBlockTask
+	totalBlocks := 0
+	for pi, man := range canonical.manifests {
+		totalBlocks += len(man.Chunks)
+		for bi, ch := range man.Chunks {
+			tasks = append(tasks, parallelBlockTask{seq: len(tasks), partIdx: pi, blockIdx: bi, key: chunk.ChunkKey(ch), hash: ch})
+		}
+	}
+	if totalBlocks == 0 {
+		return nil, "", "", errors.New("音频分段清单为空")
+	}
+
+	var buf bytes.Buffer
+	buf.Grow(int(m.Size))
+	began := false
+	if sink != nil {
+		sink.Begin(m.Size, m.Ext)
+		began = true
+	}
+	fail := func(err error) ([]byte, string, string, error) {
+		if began && sink != nil {
+			sink.Abort(err)
+		}
+		return nil, "", "", err
+	}
+	progress("p2p_fetch", 0, totalBlocks)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	jobCh := make(chan int)
+	resCh := make(chan parallelBlockResult, 8)
+	workers := len(active) * 2
+	if workers < 2 {
+		workers = 2
+	}
+	if workers > 6 {
+		workers = 6
+	}
+	var rr atomic.Uint64
+	var workerWG sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		workerWG.Add(1)
+		go func() {
+			defer workerWG.Done()
+			for seq := range jobCh {
+				if ctx.Err() != nil {
+					return
+				}
+				task := tasks[seq]
+				start := int(rr.Add(1)-1) % len(active)
+				var block []byte
+				var peerIdx int
+				var last error
+				skippedUnhealthy := false
+				for attempt := 0; attempt < len(active); attempt++ {
+					idx := (start + attempt) % len(active)
+					// 连续失败多次的节点排到本轮最后再试，减少坏节点拖慢整体进度。
+					if active[idx].fails.Load() >= 3 {
+						skippedUnhealthy = true
+						continue
+					}
+					data, err := active[idx].fetch(task.key)
+					if err == nil {
+						sum := sha256.Sum256(data)
+						if hex.EncodeToString(sum[:]) == task.hash {
+							block = data
+							peerIdx = idx
+							last = nil
+							break
+						}
+						err = errors.New("块哈希不匹配")
+					}
+					active[idx].fails.Add(1)
+					last = err
+				}
+				if block == nil && skippedUnhealthy {
+					// 如果有节点因健康检查被跳过，最后兜底全量试一遍，避免所有节点都失败时直接放弃。
+					for idx := range active {
+						data, err := active[idx].fetch(task.key)
+						if err == nil {
+							sum := sha256.Sum256(data)
+							if hex.EncodeToString(sum[:]) == task.hash {
+								block = data
+								peerIdx = idx
+								last = nil
+								break
+							}
+							err = errors.New("块哈希不匹配")
+						}
+						active[idx].fails.Add(1)
+						last = err
+					}
+				}
+				if block == nil {
+					if last == nil {
+						last = errors.New("所有节点均不可用")
+					}
+					select {
+					case resCh <- parallelBlockResult{seq: seq, err: last}:
+					case <-ctx.Done():
+					}
+					return
+				}
+				select {
+				case resCh <- parallelBlockResult{seq: seq, data: block, peerIdx: peerIdx}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
+	go func() {
+		defer close(resCh)
+		workerWG.Wait()
+	}()
+	go func() {
+		defer close(jobCh)
+		for i := range tasks {
+			select {
+			case jobCh <- i:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	// 3) 按块序号顺序消费结果：校验分段与整曲哈希，并顺序写入播放流，保证流式播放不抖动。
+	pending := make(map[int]parallelBlockResult)
+	next := 0
+	done := 0
+	peerUse := make([]int, len(active))
+	curPart := -1
+	var partBuf bytes.Buffer
+	for done < totalBlocks {
+		select {
+		case res, ok := <-resCh:
+			if !ok {
+				return fail(fmt.Errorf("并行取回中断（已完成 %d/%d 块）", done, totalBlocks))
+			}
+			if res.err != nil {
+				cancel()
+				return fail(fmt.Errorf("第 %d/%d 块并行取回失败: %w", res.seq+1, totalBlocks, res.err))
+			}
+			pending[res.seq] = res
+		case <-ctx.Done():
+			return fail(ctx.Err())
+		}
+		for {
+			res, ok := pending[next]
+			if !ok {
+				break
+			}
+			delete(pending, next)
+			task := tasks[next]
+			if task.partIdx != curPart {
+				curPart = task.partIdx
+				partBuf.Reset()
+			}
+			part := m.Parts[task.partIdx]
+			if int64(partBuf.Len())+int64(len(res.data)) > part.Size {
+				cancel()
+				return fail(fmt.Errorf("第 %d/%d 段第 %d 块内容超长", task.partIdx+1, len(m.Parts), task.blockIdx+1))
+			}
+			partBuf.Write(res.data)
+			if sink != nil {
+				if werr := sink.Write(res.data); werr != nil {
+					cancel()
+					return fail(fmt.Errorf("写入播放流失败: %w", werr))
+				}
+			}
+			peerUse[res.peerIdx]++
+			if task.blockIdx == len(canonical.manifests[task.partIdx].Chunks)-1 {
+				if int64(partBuf.Len()) != part.Size {
+					cancel()
+					return fail(fmt.Errorf("第 %d/%d 段长度不符（%d != %d）", task.partIdx+1, len(m.Parts), partBuf.Len(), part.Size))
+				}
+				ps := sha256.Sum256(partBuf.Bytes())
+				if hex.EncodeToString(ps[:]) != part.Hash {
+					cancel()
+					return fail(fmt.Errorf("第 %d/%d 段哈希校验失败", task.partIdx+1, len(m.Parts)))
+				}
+				buf.Write(partBuf.Bytes())
+				partBuf.Reset()
+			}
+			next++
+			done++
+			progress("p2p_fetch", done, totalBlocks)
+		}
+	}
+	cancel()
+	if int64(buf.Len()) != m.Size {
+		return fail(fmt.Errorf("取回大小不符（%d != %d）", buf.Len(), m.Size))
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	if hex.EncodeToString(sum[:]) != m.Hash {
+		return fail(errors.New("整曲哈希校验失败（内容与目录不符）"))
+	}
+	bestIdx := 0
+	for i := range peerUse {
+		if peerUse[i] > peerUse[bestIdx] {
+			bestIdx = i
+		}
+	}
+	return buf.Bytes(), active[bestIdx].peer.PeerID, active[bestIdx].peer.PeerName, nil
 }
 
 // fetchMetaFromPeer 从节点 peerID 取回整首音频：逐段取回并校验（逐块 SHA-256、
@@ -2708,6 +3165,15 @@ func (s *Service) PublishNow() error {
 		return err
 	}
 	s.setPublishResult(blobs, nil)
+	// 曲目摘要（布隆过滤器）在发布成功后更新并尽快重新登记到发现服务器，
+	// 让其他节点按曲目键直接筛出可能持有该曲目的节点，不必逐个拉取所有节点的目录。
+	keys := make([]string, 0, len(cat.Tracks))
+	for k, m := range cat.Tracks {
+		if validMeta(m) {
+			keys = append(keys, k)
+		}
+	}
+	s.setCatalogIndex(keys)
 	s.cfg.Logf("[p2p] 已发布曲目索引 + %d 个音频分段", blobs-1)
 	return nil
 }

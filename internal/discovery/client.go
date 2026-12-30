@@ -103,8 +103,36 @@ func (c *Client) Config(ctx context.Context) (*ConfigResponse, error) {
 
 // Announce 向发现服务器登记（或续期）本机签名见面卡，并取回其他在线节点。
 func (c *Client) Announce(ctx context.Context, card string) (*AnnounceResponse, error) {
+	return c.AnnounceWithIndex(ctx, card, nil)
+}
+
+// AnnounceWithIndex 在登记见面卡时附带曲目摘要（布隆过滤器），供其他节点快速筛选候选来源。
+// index 为空时与旧版登记请求一致，兼容尚未升级的发现服务器。
+func (c *Client) AnnounceWithIndex(ctx context.Context, card string, index []byte) (*AnnounceResponse, error) {
+	req := AnnounceRequest{Card: card}
+	if len(index) > 0 {
+		req.Index = EncodeIndex(index)
+	}
 	var out AnnounceResponse
-	if err := c.do(ctx, http.MethodPost, "/v1/announce", AnnounceRequest{Card: card}, &out); err != nil {
+	if err := c.do(ctx, http.MethodPost, "/v1/announce", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// LocateIndex 询问发现服务器哪些在线节点的曲目摘要可能包含 key。
+// 旧版发现服务器没有 /v1/index 接口时会返回错误，调用方应回落到逐个节点查目录。
+func (c *Client) LocateIndex(ctx context.Context, key, exclude string, limit int) (*IndexResponse, error) {
+	q := url.Values{}
+	q.Set("key", strings.TrimSpace(key))
+	if strings.TrimSpace(exclude) != "" {
+		q.Set("exclude", strings.TrimSpace(exclude))
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	var out IndexResponse
+	if err := c.do(ctx, http.MethodGet, "/v1/index?"+q.Encode(), nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

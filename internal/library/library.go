@@ -90,6 +90,12 @@ CREATE TABLE IF NOT EXISTS list_items (
 	track_key TEXT NOT NULL,
 	PRIMARY KEY (list_key, pos)
 );
+CREATE TABLE IF NOT EXISTS sync_tombstones (
+	entity TEXT NOT NULL,
+	key TEXT NOT NULL,
+	deleted_at INTEGER NOT NULL,
+	PRIMARY KEY (entity, key)
+);
 `
 
 // Open 打开（或创建）数据库。
@@ -196,12 +202,16 @@ func (l *Library) ToggleFavoriteTrack(key string) (bool, error) {
 		return false, err
 	}
 	if exists > 0 {
-		_, err := l.db.Exec(`DELETE FROM favorites WHERE track_key = ?`, key)
-		return false, err
+		if _, err := l.db.Exec(`DELETE FROM favorites WHERE track_key = ?`, key); err != nil {
+			return false, err
+		}
+		recordTombstone(l.db, entityFavoriteTrack, key, time.Now().UnixMilli())
+		return false, nil
 	}
 	if _, err := l.db.Exec(`INSERT INTO favorites (track_key, created_at) VALUES (?, ?)`, key, time.Now().UnixMilli()); err != nil {
 		return false, err
 	}
+	clearTombstone(l.db, entityFavoriteTrack, key)
 	return true, nil
 }
 
@@ -345,12 +355,16 @@ func (l *Library) ToggleFavoritePlaylist(key string) (bool, error) {
 		return false, err
 	}
 	if exists > 0 {
-		_, err := l.db.Exec(`DELETE FROM playlist_favorites WHERE playlist_key = ?`, key)
-		return false, err
+		if _, err := l.db.Exec(`DELETE FROM playlist_favorites WHERE playlist_key = ?`, key); err != nil {
+			return false, err
+		}
+		recordTombstone(l.db, entityFavoritePlaylist, key, time.Now().UnixMilli())
+		return false, nil
 	}
 	if _, err := l.db.Exec(`INSERT INTO playlist_favorites (playlist_key, created_at) VALUES (?, ?)`, key, time.Now().UnixMilli()); err != nil {
 		return false, err
 	}
+	clearTombstone(l.db, entityFavoritePlaylist, key)
 	return true, nil
 }
 
@@ -606,11 +620,20 @@ func (l *Library) DeleteList(key string) error {
 		return err
 	}
 	defer tx.Rollback()
+	var existed int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM lists WHERE key = ?`, key).Scan(&existed); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM list_items WHERE list_key = ?`, key); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM lists WHERE key = ?`, key); err != nil {
 		return err
+	}
+	if existed > 0 {
+		if err := recordTombstoneTx(tx, entityList, key, time.Now().UnixMilli()); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

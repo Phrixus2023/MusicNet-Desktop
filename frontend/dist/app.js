@@ -94,6 +94,8 @@
     history: [],
     feed: { data: null, loading: false, refreshing: false, streaming: false, abort: null, error: '', tab: 'all', newsLimit: 40, releaseLimit: 24, loadedAt: 0, seq: 0, warmTimer: null, warmPolls: 0, patchTimer: null },
     p2p: { status: null, peers: [], cardInput: '', error: '', contrib: null, connLog: [] },
+    runtime: null, // /api/runtime/status：进程资源与存储占用
+    deviceSync: null, // /api/device-sync/status：自有设备同步状态
     heat: { data: null, map: {}, loading: false },
     now: { data: null, loading: false, error: '', seq: 0, at: 0, peerSig: '' },
     upd: { status: null, loading: false, polling: false, error: '' },
@@ -1945,6 +1947,92 @@
     </section>`;
   }
 
+  function fmtUptime(sec) {
+    sec = Math.max(0, Math.floor(Number(sec) || 0));
+    const d = Math.floor(sec / 86400);
+    const h = Math.floor((sec % 86400) / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    if (d > 0) return `${d}d ${h}h ${m}m`;
+    if (h > 0) return `${h}h ${m}m`;
+    if (m > 0) return `${m}m ${s}s`;
+    return `${s}s`;
+  }
+
+  function runtimeCardHtml() {
+    const rt = S.runtime;
+    if (!rt) {
+      return `<section class="card"><h3>${T('运行状态')}</h3><div class="empty">${T('正在读取运行状态…')}</div></section>`;
+    }
+    const mem = rt.memory || {};
+    const storage = rt.storage || {};
+    const cacheInfo = rt.cache || {};
+    const go = rt.go || {};
+    const rss = Number(mem.rss_bytes) || 0;
+    const heap = Number(mem.heap_alloc) || 0;
+    const memText = rss > 0 ? `${fmtBytes(rss)}${heap > 0 ? ' · ' + T('堆 {size}', { size: fmtBytes(heap) }) : ''}` : fmtBytes(heap);
+    const cpuPct = Number(rt.cpu_percent);
+    const limitBytes = Number(cacheInfo.limit_bytes) || 0;
+    const cacheUsage = limitBytes > 0
+      ? T('{used} / {limit}', { used: fmtBytes(Number(cacheInfo.managed_bytes) || 0), limit: fmtBytes(limitBytes) })
+      : fmtBytes(Number(cacheInfo.bytes) || 0);
+    return `<section class="card">
+      <h3>${T('运行状态')} <span class="muted">${T('自动刷新')}</span></h3>
+      <div class="card-row"><span>${T('运行时长')}</span><span>${esc(fmtUptime(rt.uptime_seconds))}${rt.version ? ' · v' + esc(rt.version) : ''}</span></div>
+      <div class="card-row"><span>${T('CPU 占用')}</span><span>${Number.isFinite(cpuPct) && cpuPct >= 0 ? cpuPct.toFixed(1) + '%' : '—'}</span></div>
+      <div class="card-row"><span>${T('内存占用')}</span><span>${esc(memText)}</span></div>
+      <div class="card-row"><span>${T('协程数')}</span><span>${Number(go.goroutines) || 0}${go.num_cpu ? ` · ${T('{n} 核', { n: go.num_cpu })}` : ''}</span></div>
+      <div class="card-row"><span>${T('缓存占用')}</span><span>${Number(cacheInfo.tracks) || 0} ${T('首')} · ${cacheUsage}</span></div>
+      <div class="card-row"><span>${T('日志占用')}</span><span>${fmtBytes(Number(storage.log_bytes) || 0)} · ${T('{n} 个文件', { n: Number(storage.log_files) || 0 })}</span></div>
+      <div class="card-row"><span>${T('更新包占用')}</span><span>${fmtBytes(Number(storage.updates_bytes) || 0)} · ${T('{n} 个文件', { n: Number(storage.updates_files) || 0 })}</span></div>
+      <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn" data-act="runtime-refresh">${T('刷新状态')}</button>
+        <button class="btn" data-act="runtime-copy">${T('复制诊断信息')}</button>
+        <button class="btn" data-act="runtime-export">${T('导出诊断信息')}</button>
+      </div>
+      <p class="hint">${T('诊断信息包含当前资源占用、节点/更新状态与最近日志，导出的文件会保存在浏览器下载目录。')}</p>
+    </section>`;
+  }
+
+  function deviceSyncCardHtml() {
+    const settings = S.settings || {};
+    const st = S.deviceSync;
+    const enabled = !!settings.device_sync_enabled;
+    const key = settings.device_sync_key || '';
+    let statusText = T('未开启');
+    if (enabled && st) {
+      if (st.syncing) statusText = T('正在同步…');
+      else if (!st.key_set) statusText = T('同步码未设置或格式无效');
+      else if (st.last_error) statusText = T('同步异常：{err}', { err: esc(st.last_error) });
+      else if (st.last_sync_at) statusText = T('已同步 {when}', { when: fmtWhen(st.last_sync_at) });
+      else statusText = T('等待同步');
+    } else if (enabled) {
+      statusText = T('正在读取同步状态…');
+    }
+    const syncedN = st ? Number(st.peers_synced) || 0 : 0;
+    const triedN = st ? Number(st.peers_tried) || 0 : 0;
+    const devices = (st && Array.isArray(st.devices)) ? st.devices : [];
+    const deviceText = devices.length
+      ? devices.map((id) => `…${String(id).slice(-6)}`).join('、')
+      : T('暂无（其他设备在线后会自动同步）');
+    return `<section class="card">
+      <h3>${T('设备同步')} <span class="muted">${T('仅自有设备')}</span></h3>
+      <div class="card-row"><span>${T('开启设备同步')}</span>${switchHtml('toggle-device-sync', enabled)}</div>
+      <div class="card-row"><span>${T('同步码')}</span><span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <input type="text" id="device-sync-key" value="${esc(key)}" placeholder="${T('开启后自动生成，或粘贴其他设备的同步码')}" style="min-width:220px" autocomplete="off" spellcheck="false">
+        <button class="btn" data-act="sync-save-key">${T('保存同步码')}</button>
+        <button class="btn" data-act="sync-copy-key" ${key ? '' : 'disabled'}>${T('复制')}</button>
+        <button class="btn" data-act="sync-regenerate">${T('重新生成')}</button>
+      </span></div>
+      <div class="card-row"><span>${T('同步状态')}</span><span>${statusText}</span></div>
+      <div class="card-row"><span>${T('已同步设备')}</span><span>${syncedN ? T('{n} 台', { n: syncedN }) : T('0 台')}${triedN > syncedN ? ` · ${T('尝试 {n} 台', { n: triedN })}` : ''}${devices.length ? ` · ${esc(deviceText)}` : (enabled ? ` · ${T('暂无（其他设备在线后会自动同步）')}` : '')}</span></div>
+      <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn" data-act="sync-now" ${enabled ? '' : 'disabled'}>${T('立即同步')}</button>
+      </div>
+      <p class="hint">${T('在其他设备打开设备同步并粘贴同一个同步码，即可自动同步收藏歌曲、收藏歌单、我的歌单与可同步设置（音质、平台、语言、缓存上限等）；同步内容会加密后经 Yao 网络传输，缓存目录和本地曲库路径不会同步。')}</p>
+    </section>`;
+  }
+
   function tplP2P() {
     const st = S.p2p.status;
     const peers = S.p2p.peers || [];
@@ -1954,6 +2042,8 @@
       return `<div class="view-head"><h1 class="view-title">${T('节点')}</h1></div>
         <div class="view-body">
           <div class="card"><div class="empty">${T('P2P 节点未启用（启动参数 -no-p2p 或节点初始化失败）。当前为纯本地播放器模式。')}</div></div>
+          ${runtimeCardHtml()}
+          ${deviceSyncCardHtml()}
           ${cacheCardHtml()}
         </div>`;
     }
@@ -2004,6 +2094,8 @@
             <p class="hint">${T('把这张卡发给另一台装有 MusicNet 的电脑，对方在下方「添加节点」粘贴即可连接；同一局域网内的设备还会通过 mDNS 自动互相发现。')}</p>
           </section>
         </div>
+        ${runtimeCardHtml()}
+        ${deviceSyncCardHtml()}
         ${cacheCardHtml()}
         ${contribCardHtml()}
         <section class="card">
@@ -4839,9 +4931,16 @@
     } catch (e) {
       S.p2p.error = e.message;
     }
+    try {
+      S.runtime = await api('GET', '/api/runtime/status');
+    } catch (_) { /* 运行状态是可选增强，失败不影响节点页其它内容 */ }
+    try {
+      const sr = await api('GET', '/api/device-sync/status');
+      S.deviceSync = sr.status || null;
+    } catch (_) { /* 设备同步状态失败同样不影响节点页 */ }
     if (S.view === 'p2p') {
       const ae = document.activeElement;
-      const typing = ae && (ae.id === 'peer-card' || ae.id === 'cache-dir-input' || ae.id === 'cache-lib-input' || ae.id === 'cache-limit-input');
+      const typing = ae && (ae.id === 'peer-card' || ae.id === 'cache-dir-input' || ae.id === 'cache-lib-input' || ae.id === 'cache-limit-input' || ae.id === 'device-sync-key');
       if (typing || document.querySelector('#view .dd.open')) { renderSideFoot(); return; } // 正在输入或展开下拉时不重绘，避免打断
       renderViewKeepScroll();
     }
@@ -4869,7 +4968,7 @@
     if (S.view === 'search' && S.search.loading) return;
     if (S.view === 'p2p' || S.view === 'shared') {
       const ae = document.activeElement;
-      if ((ae && (ae.id === 'peer-card' || ae.id === 'cache-dir-input' || ae.id === 'cache-lib-input' || ae.id === 'cache-limit-input')) || document.querySelector('#view .dd.open')) return;
+      if ((ae && (ae.id === 'peer-card' || ae.id === 'cache-dir-input' || ae.id === 'cache-lib-input' || ae.id === 'cache-limit-input' || ae.id === 'device-sync-key')) || document.querySelector('#view .dd.open')) return;
     }
     const ae = document.activeElement;
     const focusId = (S.view === 'search' && ae && ae.id === 'q') ? 'q' : null;
@@ -5424,6 +5523,51 @@
         openExternalUrl(el.dataset.url);
         break;
       case 'copy-card': copyText(S.p2p.status ? S.p2p.status.card : ''); break;
+      case 'runtime-refresh': loadP2P(); break;
+      case 'runtime-copy': {
+        try {
+          const r = await fetch('/api/runtime/diagnostic');
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          copyText(await r.text());
+        } catch (err) { toast(err.message || '获取诊断信息失败'); }
+        break;
+      }
+      case 'runtime-export': {
+        const a = document.createElement('a');
+        a.href = '/api/runtime/diagnostic';
+        a.download = 'musicnet-diagnostic.json';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        break;
+      }
+      case 'sync-copy-key': copyText(S.settings ? (S.settings.device_sync_key || '') : ''); break;
+      case 'sync-save-key': {
+        const inp = $('#device-sync-key');
+        const val = inp ? inp.value.trim() : '';
+        if (!val) { toast(T('请填写同步码')); break; }
+        await saveSettings({ device_sync_key: val, device_sync_enabled: true });
+        break;
+      }
+      case 'sync-regenerate': {
+        if (!window.confirm(T('重新生成同步码后，其他设备需要重新粘贴新同步码才能同步，确定继续？'))) break;
+        try {
+          const r = await api('POST', '/api/device-sync/regenerate');
+          if (r.settings) S.settings = r.settings;
+          toast(T('已生成新的同步码'));
+          await refreshStatus();
+          await loadP2P();
+        } catch (err) { toast(err.message); }
+        break;
+      }
+      case 'sync-now': {
+        try {
+          await api('POST', '/api/device-sync/sync');
+          toast(T('已触发同步'));
+          setTimeout(loadP2P, 1500);
+        } catch (err) { toast(err.message); }
+        break;
+      }
       case 'add-peer': addPeer(); break;
       case 'remove-peer':
         try { await api('DELETE', '/api/p2p/peers/' + encodeURIComponent(el.dataset.id)); toast('已移除节点'); } catch (err) { toast(err.message); }
@@ -5549,6 +5693,7 @@
     if (el.dataset.act === 'toggle-seeding') await saveSettings({ seeding: el.checked });
     else if (el.dataset.act === 'toggle-p2p') await saveSettings({ p2p_enabled: el.checked });
     else if (el.dataset.act === 'toggle-share-now') await saveSettings({ share_now_playing: el.checked });
+    else if (el.dataset.act === 'toggle-device-sync') await saveSettings({ device_sync_enabled: el.checked });
   }
 
   // 浏览器模式：通过 SSE 维持界面在线状态，关闭浏览器窗口约 5 秒后本地服务自动退出。

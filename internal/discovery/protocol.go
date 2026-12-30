@@ -35,8 +35,11 @@ type ConfigResponse struct {
 }
 
 // AnnounceRequest 是 POST /v1/announce 的请求体。
+// Index 是可选的曲目摘要（布隆过滤器 base64）；发现服务器只保存它用于按曲目键筛选候选节点，
+// 不包含曲目名称或完整目录。旧客户端不带该字段时，仍按原有发现流程工作。
 type AnnounceRequest struct {
-	Card string `json:"card"`
+	Card  string `json:"card"`
+	Index string `json:"index,omitempty"`
 }
 
 // PeerEntry 是发现服务器保存并返回给客户端的一个节点条目。
@@ -62,6 +65,18 @@ type AnnounceResponse struct {
 type PeersResponse struct {
 	Peers      []PeerEntry `json:"peers"`
 	TTLSeconds int         `json:"ttl_seconds"`
+}
+
+// IndexPeer 是 GET /v1/index 按曲目摘要筛出的候选节点。
+type IndexPeer struct {
+	NodeID   string `json:"node_id"`
+	Name     string `json:"name,omitempty"`
+	LastSeen int64  `json:"last_seen"`
+}
+
+// IndexResponse 是 GET /v1/index 的响应。
+type IndexResponse struct {
+	Peers []IndexPeer `json:"peers"`
 }
 
 // NormalizeBaseURL 规范化发现服务器地址：补齐 http:// 前缀并去掉末尾斜杠。

@@ -163,6 +163,8 @@ func (s *Service) discoveryLoop(ctx context.Context, base string) {
 			return
 		case <-s.closed:
 			return
+		case <-s.discKick:
+			s.discoveryCycle(ctx, base)
 		case <-t.C:
 			s.discoveryCycle(ctx, base)
 		}
@@ -209,7 +211,7 @@ func (s *Service) discoveryCycle(ctx context.Context, base string) {
 		return
 	}
 
-	resp, err := client.Announce(ctx, cardText)
+	resp, err := client.AnnounceWithIndex(ctx, cardText, s.catalogIndexBytes())
 	if err != nil {
 		if ctx.Err() != nil {
 			return
@@ -279,6 +281,59 @@ func (s *Service) setCardText(text string) {
 	if s.store != nil {
 		s.store.Put(dht.StoreKey(cardKey(s.identity.NodeIDHex())), []byte(text), cardStoreTTL)
 	}
+}
+
+// setCatalogIndex 更新本机曲目摘要并尽快重新登记到发现服务器，让其他节点能按曲目键快速筛选来源。
+func (s *Service) setCatalogIndex(keys []string) {
+	idx := discovery.BuildBloomIndex(keys)
+	s.indexMu.Lock()
+	s.catalogIndex = idx
+	s.indexMu.Unlock()
+	s.kickDiscovery()
+}
+
+func (s *Service) catalogIndexBytes() []byte {
+	s.indexMu.RLock()
+	defer s.indexMu.RUnlock()
+	return s.catalogIndex
+}
+
+func (s *Service) kickDiscovery() {
+	if s == nil || s.discKick == nil {
+		return
+	}
+	select {
+	case s.discKick <- struct{}{}:
+	default:
+	}
+}
+
+// locateIndexCandidates 询问公网发现服务器哪些节点可能持有 key。
+// 发现服务器未升级（无 /v1/index）或请求超时时返回 nil，调用方回落到原有的节点目录查询。
+func (s *Service) locateIndexCandidates(key string) []string {
+	s.discMu.Lock()
+	base := s.discURL
+	s.discMu.Unlock()
+	if base == "" || strings.TrimSpace(key) == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
+	defer cancel()
+	resp, err := discovery.NewClient(base).LocateIndex(ctx, key, s.identity.NodeIDHex(), 16)
+	if err != nil || resp == nil || len(resp.Peers) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(resp.Peers))
+	seen := map[string]bool{}
+	for _, p := range resp.Peers {
+		id := strings.ToLower(strings.TrimSpace(p.NodeID))
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 func (s *Service) ingestDiscoveryPeers(entries []discovery.PeerEntry) int {

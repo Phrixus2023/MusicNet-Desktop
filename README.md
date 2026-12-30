@@ -31,7 +31,8 @@
 | 播放解析优先级 | 本地缓存（含本机其它音源的同曲复用）→ 在线节点 P2P 取回（同曲目键精确匹配优先，未命中则跨源同曲匹配）→ 在线音源下载（所选音源解析地址或下载失败时，自动到其它平台按「歌名+歌手 → 纯歌手 → 同名专辑逐曲」多级查找同一录音重试，兼容 JOOX 罗马音歌名与简繁署名差异），下载后落本地缓存并回填做种；未缓存的 P2P 取回与在线下载支持边下边播，首批音频到达即开始播放 |
 | 收藏 | 收藏 / 取消收藏歌曲与歌单，收藏页分「歌曲 / 歌单」 |
 | 播放历史 | 自动记录（同一首 60 秒内去重，保留最近 500 条），可一键清空 |
-| 缓存共享 | 节点页展示本机 node_id、见面卡、在线节点、缓存数、最近发布时间；可开关「做种」与「P2P 优先取歌」、切换首选音质、手动添加 / 移除 / 刷新节点目录、立即重新发布 |
+| 缓存共享 | 节点页展示本机 node_id、见面卡、在线节点、缓存数、最近发布时间；可开关「做种」与「P2P 优先取歌」、切换首选音质、手动添加 / 移除 / 刷新节点目录、立即重新发布；发布共享时登记布隆摘要索引，找歌先筛候选节点、多节点时并行 32KB 分块取回并逐块校验 |
+| 运行状态与设备同步 | 节点页展示运行时长、CPU / 内存 / 协程 / 缓存与日志、更新包占用，可复制或导出已脱敏诊断信息；开启设备同步并填写相同同步码后，同网自有设备自动加密同步收藏歌曲、收藏歌单、我的歌单与可同步设置（含删除墓碑）；日志达到 16 MB 自动轮转保留 3 份，发布新版后自动清理旧安装包 |
 | 缓存目录与本地曲库 | 节点页「缓存目录与本地曲库」分为两部分：① **下载缓存目录**（必需）：保存从在线音源下载的托管缓存，可设为任意本机文件夹、移动硬盘或 NAS 挂载路径，切换时自动把已下载缓存复制到新目录，不移动 / 删除原有文件；② **本地曲库文件夹**（可添加多个）：用户自行添加本机硬盘、移动硬盘或 NAS 上的音乐文件夹，程序自动扫描其中的 MP3 / FLAC / M4A / AAC / OGG / OPUS / WAV（读取内嵌标签，缺失时按「歌手 - 歌名」文件名回退），直接登记并共享到 Yao 网络，不复制原文件；每个路径可单独移除（只移出索引、不删原文件），路径暂时不可用（如 NAS 未挂载）时保留原索引；支持重新扫描、恢复默认缓存目录，重启后沿用设置并在启动时后台扫描 |
 | 我的贡献 | 节点页「我的贡献」记录本机共享的音乐（托管缓存或本地曲库文件）被其他节点通过 Yao 网络取用的明细：对方节点、曲目、来源类型、提供流量与获得积分；按「每提供 1 MB 流量计 1 积分（不足 1 MB 按 1 分计）」累计，持久化到 `p2p\contrib.json` |
 | 单曲 P2P 热度 | 「共享歌单 → 网络热门曲目」与搜索结果徽标展示近 7 天在线节点通过 P2P 取歌的近似热度：本机按曲目累计独立取用节点与有效节点日（同一节点对同一首歌每天只计 1 次，并用 7 天位图跨缓存节点按位去重），统计小文档发布到 DHT 键 `musicnet:heat:<nodeID>`，查询时并发汇总在线节点；热度分 = 独立节点数 × 100 + 有效节点日 × 10，持久化到 `p2p\heat.json` |
@@ -144,7 +145,7 @@ go mod tidy
 
 # 桌面版（Go 本地服务 + 系统浏览器/PWA，Windows GUI 子系统）
 $env:CGO_ENABLED = "0"
-go build -tags "desktop,production" -trimpath -ldflags "-H windowsgui -s -w -X main.version=0.1.102" -o musicnet.exe .
+go build -tags "desktop,production" -trimpath -ldflags "-H windowsgui -s -w -X main.version=0.1.103" -o musicnet.exe .
 
 # headless 版（浏览器访问 / 自动化测试）
 go build -o musicnet-cli.exe .
@@ -158,7 +159,7 @@ go build -trimpath -ldflags "-s -w" -o musicnet-discovery.exe .\cmd\musicnet-dis
 发行安装包使用 NSIS 制作（`installer/musicnet.nsi`），按当前用户安装到 `%LOCALAPPDATA%\Programs\MusicNet`，无需管理员权限，也不需要安装 WebView2 Runtime；安装包只包含 Go 核心 exe 与文档，离线即可完成安装。安装成功后创建开始菜单 / 桌面快捷方式与卸载项；首次启动会以独立应用窗口打开播放器，并可一键安装 PWA 独立窗口。
 
 ```powershell
-# 先按上面的发行参数构建到 release\MusicNet-Desktop-v0.1.102-windows-amd64\musicnet.exe
+# 先按上面的发行参数构建到 release\MusicNet-Desktop-v0.1.103-windows-amd64\musicnet.exe
 makensis installer\musicnet.nsi
 ```
 
@@ -190,7 +191,7 @@ makensis installer\musicnet.nsi
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/status` | 版本、平台列表、设置、缓存统计（含 `cache.dir / default_dir / configured_dir / library_dirs / local_tracks / local_bytes / managed_bytes / limit_bytes / scan`）、节点摘要 |
-| GET / PUT | `/api/settings` | 读取 / 修改设置（`quality`、`platform`、`p2p_enabled`、`seeding`、`gd_api`、`cache_dir`、`library_dirs`、`cache_limit_gb`、`discovery_url`） |
+| GET / PUT | `/api/settings` | 读取 / 修改设置（`quality`、`platform`、`p2p_enabled`、`seeding`、`gd_api`、`cache_dir`、`library_dirs`、`cache_limit_gb`、`discovery_url`、`device_sync_enabled`、`device_sync_key`） |
 | GET | `/api/search?q=&type=tracks\|playlists&page=&page_size=` | 搜索单曲 / 歌单（`platform` 留空 = 聚合网易云/酷我/咪咕/酷狗/QQ/JOOX/Audius/Internet Archive 并去重排序；返回 `page`、`has_more`） |
 | GET | `/api/playlist?key=&refresh=1` | 歌单 / 专辑详情与曲目（空快照或 `refresh=1` 时向音源重新拉取；专辑 key 形如 `migu:al:8592`） |
 | GET | `/api/album?name=&artist=` | 按专辑名 + 歌手聚合查找专辑 → `{album}`（`kind=album`），之后用 `/api/playlist?key=` 取曲目 |
@@ -218,6 +219,11 @@ makensis installer\musicnet.nsi
 | POST | `/api/list/{key}/items` | 加入歌曲 `{key}` 或 `{keys}` → `{list, added, skipped}` |
 | POST | `/api/list/{key}/remove` | 移出歌曲 `{key}` → `{list}` |
 | GET | `/api/p2p/status` | 节点状态 + 对端列表 + `contribution`（`total_calls / total_bytes / total_points / recent[] / rule`） |
+| GET | `/api/runtime/status` | 运行状态：运行时长、CPU、内存 / Go 堆、协程、GC、缓存、日志与更新包占用、P2P 摘要 |
+| GET | `/api/runtime/diagnostic` | 导出脱敏诊断 JSON（含运行状态/P2P/更新状态/最近 150 行日志，已清空 GD 音乐台密钥与设备同步码） |
+| GET | `/api/device-sync/status` | 设备同步状态（是否开启、同步码是否已设置、最近同步 / 发布、已同步设备列表） |
+| POST | `/api/device-sync/sync` | 立即与在线自有设备同步 |
+| POST | `/api/device-sync/regenerate` | 重新生成设备同步码 |
 | GET | `/api/p2p/heat?refresh=1` | 汇总本机与在线节点的单曲 P2P 取用热度 → `{p2p, generated_at, nodes, peers_online, tracks[]}`（每首含 `title / artist / listeners / serves / score / track_hash`；`refresh=1` 忽略 12 秒缓存） |
 | GET | `/api/network/now-playing?refresh=1` | 汇总其他在线节点当前正在听的歌曲 → `{p2p, generated_at, peers_online, nodes, entries[]}`（每条含 `node_id / title / artist / album / cover / duration / updated_at`；`refresh=1` 忽略 3 秒缓存） |
 | POST | `/api/now-playing` | 本机上报当前播放状态 `{playing, title?, artist?, album?, cover?, duration?}`；实际是否对外发布由设置 `share_now_playing` 控制 |

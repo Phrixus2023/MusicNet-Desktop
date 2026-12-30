@@ -18,11 +18,12 @@ import (
 	"musicnet/internal/config"
 	"musicnet/internal/core"
 	"musicnet/internal/discovery"
+	"musicnet/internal/logrotate"
 	"musicnet/internal/p2p"
 )
 
 // version 可在构建时通过 -ldflags "-X main.version=x.y.z" 注入，或直接修改此处。
-var version = "0.1.102"
+var version = "0.1.103"
 
 func main() {
 	// 自动更新助手模式：复用当前 exe 等待旧进程退出并运行安装包，不启动任何服务。
@@ -91,8 +92,8 @@ func main() {
 		showErrorBox("MusicNet 启动失败", msg)
 		os.Exit(1)
 	}
-	// 日志双写：GUI 模式没有控制台，落一份文件保底。
-	lf, err := os.OpenFile(filepath.Join(dir, "musicnet.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	// 日志双写：GUI 模式没有控制台，落一份文件保底；按大小轮转，避免长期运行占满磁盘。
+	lf, err := logrotate.New(filepath.Join(dir, "musicnet.log"), logrotate.DefaultMaxBytes, logrotate.DefaultBackups)
 	// 先写文件再写 stderr：GUI 模式（-H windowsgui）没有控制台，写 stderr 会失败，
 	// 若把 stderr 放前面，MultiWriter 遇错即停会导致日志文件什么都收不到。
 	if err == nil {

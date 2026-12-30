@@ -257,6 +257,8 @@ func (s *Service) initUpdate() {
 	}
 	dir := s.updateDir()
 	_ = os.MkdirAll(filepath.Join(dir, "downloads"), 0o755)
+	// 启动时顺手清理 updates/publish 里历史版本的安装包，避免长期升级累积占用磁盘。
+	defer s.cleanupPublishDir()
 	s.updHistPath = filepath.Join(dir, "history.json")
 	s.loadUpdateHistory()
 	metaPath := filepath.Join(dir, "update.json")
@@ -927,7 +929,8 @@ func (s *Service) autoShareSelf() {
 	} else {
 		s.cfg.Logf("[update] 已自动共享当前版本 v%s（%.1f MB，%d 段，更新包 %s）", info.Version, float64(info.Size)/(1<<20), len(info.Parts), info.FileName)
 	}
-	// 本地共享包已就绪，立即检查网络里是否有更新的安卓包（启动早期可能已经发现节点，但当时本地包还没发布完成）。
+	// 本地共享包已就绪：清理历史安装包，并立即检查网络里是否有更新的安卓包（启动早期可能已经发现节点，但当时本地包还没发布完成）。
+	s.cleanupPublishDir()
 	s.triggerSharedAndroidSyncNow()
 }
 
@@ -2535,6 +2538,118 @@ func cleanupUpdateDownloads(dir, keepName, kind string, extraKeep ...string) {
 		}
 		// 正在续传的临时文件由调用方通过 extraKeep 显式保留；这里其余都是可删的旧包或残留。
 		_ = os.Remove(filepath.Join(dir, e.Name()))
+	}
+}
+
+// packageVersionNumber 从安装包文件名里提取第一个版本号（如 0.1.102）。
+// 仅用于清理历史安装包时比较新旧，格式不符返回空串（调用方会保守保留）。
+func packageVersionNumber(name string) string {
+	base := strings.TrimSuffix(filepath.Base(name), filepath.Ext(name))
+	for i := 0; i < len(base); i++ {
+		if base[i] < '0' || base[i] > '9' {
+			continue
+		}
+		// 版本号前必须是文件开头或非数字分隔符，避免取到 "amd64" 之类的数字。
+		if i > 0 && (base[i-1] == 'v' || base[i-1] == '-' || base[i-1] == '_' || base[i-1] == ' ') {
+			j := i
+			dots := 0
+			for j < len(base) && ((base[j] >= '0' && base[j] <= '9') || (base[j] == '.' && dots < 3)) {
+				if base[j] == '.' {
+					dots++
+				}
+				j++
+			}
+			v := strings.TrimRight(base[i:j], ".")
+			if dots >= 1 && v != "" {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
+// cleanupPublishDir 清理 updates/publish 目录：桌面版 Setup 只保留当前（或更高）版本，安卓包只保留最新版本，
+// 不触碰当前版本文件、本地清单已登记文件以及目录内的其他无关文件。
+func (s *Service) cleanupPublishDir() {
+	if s == nil {
+		return
+	}
+	dir := filepath.Join(s.updateDir(), "publish")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	curVer := strings.TrimPrefix(strings.TrimSpace(s.cfg.Version), "v")
+	keepNames := map[string]bool{}
+	var androidKeepVer string
+	s.upd.mu.Lock()
+	if s.upd.local != nil {
+		if v := strings.TrimPrefix(strings.TrimSpace(s.upd.local.Version), "v"); compareVersion(v, curVer) > 0 {
+			curVer = v
+		}
+		if s.upd.local.FileName != "" {
+			keepNames[filepath.Base(s.upd.local.FileName)] = true
+		}
+		if a := s.upd.local.Android; a != nil {
+			if a.Version != "" {
+				androidKeepVer = strings.TrimPrefix(strings.TrimSpace(a.Version), "v")
+			}
+			if a.FileName != "" {
+				keepNames[filepath.Base(a.FileName)] = true
+			}
+		}
+	}
+	s.upd.mu.Unlock()
+
+	// 先找出目录内最新的安卓版本（本地清单里的版本也参与比较）。
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		if v := androidAPKVersion(e.Name()); v != "" && compareVersion(v, androidKeepVer) > 0 {
+			androidKeepVer = v
+		}
+	}
+
+	removed := 0
+	var reclaimed int64
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if keepNames[name] {
+			continue
+		}
+		lower := strings.ToLower(name)
+		isSetup := strings.HasSuffix(lower, ".exe") && strings.Contains(lower, "musicnet") && isSetupPackage(name)
+		isAndroid := androidAPKVersion(name) != ""
+		if !isSetup && !isAndroid {
+			continue
+		}
+		remove := false
+		if isSetup {
+			if ver := packageVersionNumber(name); ver != "" {
+				// 只删除明确低于当前版本的旧安装包，更高版本/无法解析版本的文件保守保留。
+				remove = curVer != "" && compareVersion(ver, curVer) < 0
+			}
+		} else {
+			if ver := androidAPKVersion(name); ver != "" && androidKeepVer != "" {
+				remove = compareVersion(ver, androidKeepVer) < 0
+			}
+		}
+		if !remove {
+			continue
+		}
+		if info, ierr := e.Info(); ierr == nil {
+			reclaimed += info.Size()
+		}
+		if err := os.Remove(filepath.Join(dir, name)); err == nil {
+			removed++
+		}
+	}
+	if removed > 0 {
+		s.cfg.Logf("[update] 已清理 %d 个历史安装包（释放 %.1f MB）", removed, float64(reclaimed)/(1<<20))
 	}
 }
 

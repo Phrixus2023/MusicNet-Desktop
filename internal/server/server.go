@@ -25,6 +25,7 @@ import (
 	"musicnet/internal/artist"
 	"musicnet/internal/cache"
 	"musicnet/internal/config"
+	"musicnet/internal/devicesync"
 	"musicnet/internal/library"
 	"musicnet/internal/model"
 	"musicnet/internal/p2p"
@@ -33,12 +34,14 @@ import (
 
 // Deps 是 Server 的依赖集合。
 type Deps struct {
+	DataDir         string // 数据目录（用于日志/更新包等运行状态统计）
 	Version         string
 	Lib             *library.Library
 	Cache           *cache.Store
 	Src             *source.Manager
 	Artists         *artist.Service
 	P2P             *p2p.Service // 可能为 nil（关闭 P2P）
+	DeviceSync      *devicesync.Service
 	Settings        *config.Store
 	DefaultCacheDir string // 默认缓存目录（<数据目录>/share）
 	Logf            func(format string, args ...any)
@@ -62,6 +65,11 @@ type Server struct {
 	feedWarmOnce   sync.Once
 	feedWarming    atomic.Bool
 	feedLastShared atomic.Int64
+
+	// 运行状态 CPU 百分比采样（两次 /api/runtime/status 请求之间的差值）。
+	cpuMu      sync.Mutex
+	cpuLastSec float64
+	cpuLastAt  time.Time
 }
 
 // New 构造 Server 并注册全部路由。
@@ -86,6 +94,8 @@ func (s *Server) Handler() http.Handler { return s.mux }
 func (s *Server) routes() {
 	// Go 1.22+ 模式路由：方法 + 路径 + 通配符。
 	s.mux.HandleFunc("GET /api/status", s.handleStatus)
+	s.mux.HandleFunc("GET /api/runtime/status", s.handleRuntimeStatus)
+	s.mux.HandleFunc("GET /api/runtime/diagnostic", s.handleRuntimeDiagnostic)
 	s.mux.HandleFunc("GET /api/about", s.handleAbout)
 	s.mux.HandleFunc("GET /api/about/help", s.handleAboutHelp)
 	s.mux.HandleFunc("GET /api/about/changelog", s.handleAboutChangelog)
@@ -130,6 +140,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/cache/libraries/remove", s.handleCacheLibraryRemove)
 	s.mux.HandleFunc("POST /api/cache/remove", s.handleCacheRemove)
 	s.mux.HandleFunc("GET /api/p2p/status", s.handleP2PStatus)
+	s.mux.HandleFunc("GET /api/device-sync/status", s.handleDeviceSyncStatus)
+	s.mux.HandleFunc("POST /api/device-sync/sync", s.handleDeviceSyncNow)
+	s.mux.HandleFunc("POST /api/device-sync/regenerate", s.handleDeviceSyncRegenerate)
 	s.mux.HandleFunc("GET /api/p2p/heat", s.handleP2PHeat)
 	s.mux.HandleFunc("GET /api/network/now-playing", s.handleNetworkNowPlaying)
 	s.mux.HandleFunc("POST /api/now-playing", s.handleSetNowPlaying)
@@ -272,15 +285,17 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 type settingsPatch struct {
-	Quality         *string  `json:"quality"`
-	Platform        *string  `json:"platform"`
-	P2PEnabled      *bool    `json:"p2p_enabled"`
-	Seeding         *bool    `json:"seeding"`
-	GDAPI           *string  `json:"gd_api"`
-	CacheLimitGB    *float64 `json:"cache_limit_gb"`
-	Language        *string  `json:"language"`
-	DiscoveryURL    *string  `json:"discovery_url"`
-	ShareNowPlaying *bool    `json:"share_now_playing"`
+	Quality           *string  `json:"quality"`
+	Platform          *string  `json:"platform"`
+	P2PEnabled        *bool    `json:"p2p_enabled"`
+	Seeding           *bool    `json:"seeding"`
+	GDAPI             *string  `json:"gd_api"`
+	CacheLimitGB      *float64 `json:"cache_limit_gb"`
+	Language          *string  `json:"language"`
+	DiscoveryURL      *string  `json:"discovery_url"`
+	ShareNowPlaying   *bool    `json:"share_now_playing"`
+	DeviceSyncEnabled *bool    `json:"device_sync_enabled"`
+	DeviceSyncKey     *string  `json:"device_sync_key"`
 }
 
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
@@ -319,6 +334,12 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		if p.ShareNowPlaying != nil {
 			st.ShareNowPlaying = *p.ShareNowPlaying
 		}
+		if p.DeviceSyncEnabled != nil {
+			st.DeviceSyncEnabled = *p.DeviceSyncEnabled
+		}
+		if p.DeviceSyncKey != nil {
+			st.DeviceSyncKey = strings.TrimSpace(*p.DeviceSyncKey)
+		}
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "保存设置失败: "+err.Error())
@@ -336,6 +357,19 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if p.ShareNowPlaying != nil {
 			s.d.P2P.SetShareNowPlaying(cur.ShareNowPlaying)
+		}
+	}
+	if s.d.DeviceSync != nil {
+		if cur.DeviceSyncEnabled && strings.TrimSpace(cur.DeviceSyncKey) == "" {
+			if key, kerr := devicesync.GenerateKey(); kerr == nil {
+				if updated, uerr := s.d.Settings.Update(func(st *config.Settings) { st.DeviceSyncKey = key }); uerr == nil {
+					cur = updated
+				}
+			}
+		}
+		s.d.DeviceSync.NotifyLocalChange()
+		if p.DeviceSyncEnabled != nil || p.DeviceSyncKey != nil {
+			s.d.DeviceSync.SyncNowAsync()
 		}
 	}
 	writeJSON(w, http.StatusOK, cur)
@@ -523,6 +557,9 @@ func (s *Server) handleLists(w http.ResponseWriter, r *http.Request) {
 func (s *Server) publishPlaylists() {
 	if s.d.P2P != nil {
 		s.d.P2P.PublishPlaylistsAsync()
+	}
+	if s.d.DeviceSync != nil {
+		s.d.DeviceSync.NotifyLocalChange()
 	}
 	s.WarmActivityFeedAsync()
 }
@@ -738,6 +775,9 @@ func (s *Server) handleFavorite(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.WarmActivityFeedAsync()
+		if s.d.DeviceSync != nil {
+			s.d.DeviceSync.NotifyLocalChange()
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"favorite": fav})
 	case "playlist":
 		if _, ok := s.d.Lib.GetPlaylist(body.Key); !ok {
@@ -750,6 +790,9 @@ func (s *Server) handleFavorite(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.WarmActivityFeedAsync()
+		if s.d.DeviceSync != nil {
+			s.d.DeviceSync.NotifyLocalChange()
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"favorite": fav})
 	default:
 		writeErr(w, http.StatusBadRequest, "type 只能是 track 或 playlist")
