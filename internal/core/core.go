@@ -144,6 +144,12 @@ func Start(o Options) (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("打开曲库失败: %w", err)
 	}
+	cacheStore.SetProtector(lib.ProtectedTrackKeys)
+	if evicted, freed, eerr := cacheStore.EnforceLimit(); eerr != nil {
+		o.Logf("[core] 启动时按缓存上限清理失败: %v", eerr)
+	} else if evicted > 0 {
+		o.Logf("[core] 启动时按缓存上限自动清理 %d 首最久未使用缓存（释放 %.1f MB）", evicted, float64(freed)/(1<<20))
+	}
 
 	src := source.New(st.GDAPI)
 	artistSvc, err := artist.Open(o.DataDir, o.Logf)
@@ -196,6 +202,7 @@ func Start(o Options) (*App, error) {
 		} else {
 			p2pSvc.SetSeeding(st.Seeding)
 			p2pSvc.SetShareNowPlaying(st.ShareNowPlaying)
+			p2pSvc.SetSeedControl(st.SeedUploadLimitKB, st.SeedScheduleEnabled, st.SeedScheduleStart, st.SeedScheduleEnd)
 			p2pSvc.PublishAsync()
 		}
 	}
@@ -207,9 +214,15 @@ func Start(o Options) (*App, error) {
 			Logf:      o.Logf,
 			OnSettingsApplied: func(cur config.Settings) {
 				cacheStore.SetMaxBytes(cur.CacheLimitBytes())
+				if evicted, freed, eerr := cacheStore.EnforceLimit(); eerr != nil {
+					o.Logf("[core] 按新缓存上限清理失败: %v", eerr)
+				} else if evicted > 0 {
+					o.Logf("[core] 按新缓存上限自动清理 %d 首最久未使用缓存（释放 %.1f MB）", evicted, float64(freed)/(1<<20))
+				}
 				p2pSvc.SetSeeding(cur.Seeding)
 				p2pSvc.SetShareNowPlaying(cur.ShareNowPlaying)
 				p2pSvc.SetDiscoveryURL(cur.DiscoveryURL)
+				p2pSvc.SetSeedControl(cur.SeedUploadLimitKB, cur.SeedScheduleEnabled, cur.SeedScheduleStart, cur.SeedScheduleEnd)
 				if cur.Seeding {
 					p2pSvc.PublishAsync()
 				}

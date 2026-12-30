@@ -91,3 +91,36 @@ func TestExplicitEmptyDiscoveryURLDisables(t *testing.T) {
 		t.Fatalf("explicit empty discovery_url after save = %q, want empty", got)
 	}
 }
+
+func TestSeedControlSettingsNormalizeAndSync(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(path, []byte(`{"seed_upload_limit_kb":-5,"seed_schedule_start":"7:5","seed_schedule_end":"25:00"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	got := st.Get()
+	if got.SeedUploadLimitKB != 0 {
+		t.Fatalf("negative upload limit = %d, want 0", got.SeedUploadLimitKB)
+	}
+	if got.SeedScheduleStart != "07:05" {
+		t.Fatalf("start = %q, want 07:05", got.SeedScheduleStart)
+	}
+	if got.SeedScheduleEnd != "07:00" {
+		t.Fatalf("invalid end = %q, want default 07:00", got.SeedScheduleEnd)
+	}
+	if _, err := st.Update(func(s *Settings) {
+		s.SeedUploadLimitKB = 512
+		s.SeedScheduleEnabled = true
+		s.SeedScheduleStart = "22:30"
+		s.SeedScheduleEnd = "06:15"
+	}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	v := st.Get().SyncView()
+	if v.SeedUploadLimitKB != 512 || !v.SeedScheduleEnabled || v.SeedScheduleStart != "22:30" || v.SeedScheduleEnd != "06:15" {
+		t.Fatalf("SyncView seed fields = %+v", v)
+	}
+}

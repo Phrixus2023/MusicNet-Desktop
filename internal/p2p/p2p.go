@@ -226,6 +226,12 @@ type Status struct {
 	DiscoveryLastAt  int64  `json:"discovery_last_at,omitempty"`
 	DiscoveryError   string `json:"discovery_error,omitempty"`
 	PublicAddr       string `json:"public_addr,omitempty"`
+	// 做种限速与时段状态（详见 seedcontrol.go）。
+	SeedUploadLimitKB   int    `json:"seed_upload_limit_kb"`
+	SeedScheduleEnabled bool   `json:"seed_schedule_enabled"`
+	SeedScheduleStart   string `json:"seed_schedule_start,omitempty"`
+	SeedScheduleEnd     string `json:"seed_schedule_end,omitempty"`
+	SeedScheduleActive  bool   `json:"seed_schedule_active"`
 }
 
 // Provider 表示“某个在线节点拥有这首歌”。
@@ -342,6 +348,18 @@ type Service struct {
 	publishedFiles int
 	publishing     bool
 	seeding        bool
+	// 做种上传限速与时段控制（详见 seedcontrol.go）。
+	seedCtlMu           sync.RWMutex
+	seedUploadLimitKB   int
+	seedScheduleEnabled bool
+	seedScheduleStart   string
+	seedScheduleEnd     string
+	seedStartMin        int
+	seedEndMin          int
+	seedLimiter         *uploadLimiter
+	serveSem            chan struct{}
+	audioTouchMu        sync.Mutex
+	audioTouch          map[string]int64
 
 	publishMu    sync.Mutex
 	plPublishMu  sync.Mutex
@@ -474,6 +492,7 @@ func (s *Service) setAudioServeKeys(keys map[string]audioChunkRef) {
 }
 
 // handleLocalAudioFindValue 拦截其他节点对音频块的 FindValue，按需从磁盘读取并直接回包。
+// 读取、限速等待与回包放到独立 worker 中执行，避免慢速上传阻塞节点事件循环。
 // 返回 true 表示已处理（无论回包是否发送成功），消息不再交给 DHT 的通用处理。
 func (s *Service) handleLocalAudioFindValue(fromNode string, msg []byte) bool {
 	if s == nil || s.node == nil || s.cfg.Store == nil || s.br == nil {
@@ -489,24 +508,15 @@ func (s *Service) handleLocalAudioFindValue(fromNode string, msg []byte) bool {
 	if !ok {
 		return false
 	}
-	data, err := s.cfg.Store.ReadPartAt(ref.trackHash, ref.part, ref.offset, ref.length)
-	if err != nil || len(data) != ref.length {
-		return false
+	// 关闭做种或不在做种时段时，不再响应音频请求，让对端自动回退到其它节点 / 在线音源。
+	if !s.canServeAudioNow() {
+		return true
 	}
-	sum := sha256.Sum256(data)
-	if hex.EncodeToString(sum[:]) != ref.hash {
-		return false
-	}
-	resp := &dht.RPC{
-		Type: dht.TypeFindValue, From: s.br.SelfID, MsgID: rpc.MsgID,
-		Target: rpc.Target, Value: data,
-	}
-	raw, err := dht.MarshalRPC(resp)
-	if err != nil {
-		return false
-	}
-	if err := s.node.Send(fromNode, raw); err == nil {
-		s.noteServed(fromNode, ref.target, int64(len(data)))
+	select {
+	case s.serveSem <- struct{}{}:
+		go s.sendLocalAudioChunk(fromNode, rpc, ref)
+	default:
+		// 并发上传 worker 已满：丢弃本次请求，由对端超时重试或回退。
 	}
 	return true
 }
@@ -581,12 +591,19 @@ func New(cfg Config, id *identity.Identity) (*Service, error) {
 		actPubCh:         make(chan struct{}, 1),
 		discKick:         make(chan struct{}, 1),
 		closed:           make(chan struct{}),
+		seedLimiter:      newUploadLimiter(),
+		serveSem:         make(chan struct{}, seedAudioServeWorkers),
+		audioTouch:       map[string]int64{},
 		serveKeys:        map[string]serveKeyTarget{},
 		pendingServes:    map[string]*pendingServe{},
 		contribPath:      filepath.Join(cfg.Dir, "contrib.json"),
 		updateServeKeys:  map[string]updateServeTarget{},
 		updPendingServes: map[string]*pendingUpdateServe{},
 	}
+	s.seedStartMin, _ = parseSeedMinutes(defaultSeedScheduleStart)
+	s.seedEndMin, _ = parseSeedMinutes(defaultSeedScheduleEnd)
+	s.seedScheduleStart = defaultSeedScheduleStart
+	s.seedScheduleEnd = defaultSeedScheduleEnd
 	s.loadContributionLocked()
 	s.initHeat()
 	s.initNowPlaying()
@@ -811,6 +828,12 @@ func (s *Service) Status() Status {
 	st.DiscoveryLastAt = lastAt
 	st.DiscoveryError = errMsg
 	st.PublicAddr = publicAddr
+	limitKB, schedEnabled, schedStart, schedEnd, _, _ := s.seedControlState()
+	st.SeedUploadLimitKB = limitKB
+	st.SeedScheduleEnabled = schedEnabled
+	st.SeedScheduleStart = schedStart
+	st.SeedScheduleEnd = schedEnd
+	st.SeedScheduleActive = s.seedScheduleActive(time.Now())
 	for _, p := range s.Peers() {
 		if p.Online {
 			online++

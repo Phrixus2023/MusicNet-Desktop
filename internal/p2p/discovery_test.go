@@ -168,16 +168,37 @@ func TestEmbeddedSTUNAndRelayFallback(t *testing.T) {
 	svcB, idB := newDiscoveryTestService(t, "NodeB")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	// 记录发现服务器地址，否则 relayConfig 会因地址不匹配而丢弃中继配置。
+	svcA.discMu.Lock()
+	svcA.discURL = ts.URL
+	svcA.discMu.Unlock()
+	// A 正常走发现周期（取得中继配置）；B 只向中继报到，不登记到发现服务器，
+	// 避免 A 通过发现列表建立局域网直连而绕过中继兜底。
 	svcA.discoveryCycle(ctx, ts.URL)
-	svcB.discoveryCycle(ctx, ts.URL)
+	if err := svcB.node.AnnounceRelay(relayAddr, relaySvc.NodeID()); err != nil {
+		t.Fatalf("NodeB announce relay: %v", err)
+	}
+	// AnnounceRelay 只发送报到包不等回包；等中继表真正学到双方地址后再拨号。
+	waitUntil := time.Now().Add(time.Second)
+	for time.Now().Before(waitUntil) {
+		tbl := relaySvc.node.RelayTable()
+		_, rID := svcA.relayConfig()
+		if tbl != nil && tbl.Len() >= 2 && rID != "" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 
 	// 构造一个不可直连的公网地址，强制走中继兜底。
 	card, err := svcB.node.Card([]string{"udp/203.0.113.1:9"}, "NodeB", musicNetCardNote)
 	if err != nil {
 		t.Fatalf("card: %v", err)
 	}
-	if err := svcA.dialCard(card, 300*time.Millisecond); err != nil {
+	if err := svcA.dialCard(card, 2*time.Second); err != nil {
 		t.Fatalf("dialCard via relay: %v", err)
+	}
+	if st := relaySvc.node.RelayStats(); st.Forwarded == 0 {
+		t.Fatalf("relay forwarded = 0, fallback did not use relay: %+v", st)
 	}
 	if st := svcA.node.SessionState(idB); st != "alive" {
 		t.Fatalf("relay session state = %q, want alive", st)

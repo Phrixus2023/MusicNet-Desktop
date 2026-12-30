@@ -289,6 +289,11 @@ func (s *Server) runSwitchTask(t *cacheTask, ctx context.Context, target string,
 			return
 		}
 		s.d.Cache.ReplaceWith(newStore)
+		if evicted, freed, eerr := s.d.Cache.EnforceLimit(); eerr != nil {
+			s.d.Logf("[cache] 新目录按容量上限清理失败: %v", eerr)
+		} else if evicted > 0 {
+			s.d.Logf("[cache] 新目录按容量上限自动清理 %d 首最久未使用缓存（释放 %d 字节）", evicted, freed)
+		}
 		s.d.Logf("[cache] 缓存目录已切换：%s → %s（迁移 %d 个已缓存条目）", oldDir, target, merged)
 	} else {
 		savedVal := oldDir

@@ -444,7 +444,7 @@ func (s *Store) ReplaceWith(other *Store) {
 	other.mu.Unlock()
 	s.mu.Lock()
 	s.Dir, s.cat, s.ext, s.localFiles = dir, cat, ext, localFiles
-	// 容量上限属于当前运行设置，不随新打开的 Store 丢失。
+	// 容量上限、保护回调和 pins 属于当前运行状态，不随新打开的 Store 丢失。
 	s.mu.Unlock()
 }
 

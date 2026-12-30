@@ -285,17 +285,21 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 type settingsPatch struct {
-	Quality           *string  `json:"quality"`
-	Platform          *string  `json:"platform"`
-	P2PEnabled        *bool    `json:"p2p_enabled"`
-	Seeding           *bool    `json:"seeding"`
-	GDAPI             *string  `json:"gd_api"`
-	CacheLimitGB      *float64 `json:"cache_limit_gb"`
-	Language          *string  `json:"language"`
-	DiscoveryURL      *string  `json:"discovery_url"`
-	ShareNowPlaying   *bool    `json:"share_now_playing"`
-	DeviceSyncEnabled *bool    `json:"device_sync_enabled"`
-	DeviceSyncKey     *string  `json:"device_sync_key"`
+	Quality             *string  `json:"quality"`
+	Platform            *string  `json:"platform"`
+	P2PEnabled          *bool    `json:"p2p_enabled"`
+	Seeding             *bool    `json:"seeding"`
+	GDAPI               *string  `json:"gd_api"`
+	CacheLimitGB        *float64 `json:"cache_limit_gb"`
+	SeedUploadLimitKB   *int     `json:"seed_upload_limit_kb"`
+	SeedScheduleEnabled *bool    `json:"seed_schedule_enabled"`
+	SeedScheduleStart   *string  `json:"seed_schedule_start"`
+	SeedScheduleEnd     *string  `json:"seed_schedule_end"`
+	Language            *string  `json:"language"`
+	DiscoveryURL        *string  `json:"discovery_url"`
+	ShareNowPlaying     *bool    `json:"share_now_playing"`
+	DeviceSyncEnabled   *bool    `json:"device_sync_enabled"`
+	DeviceSyncKey       *string  `json:"device_sync_key"`
 }
 
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
@@ -323,6 +327,18 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		if p.CacheLimitGB != nil {
 			st.CacheLimitGB = *p.CacheLimitGB
 		}
+		if p.SeedUploadLimitKB != nil {
+			st.SeedUploadLimitKB = *p.SeedUploadLimitKB
+		}
+		if p.SeedScheduleEnabled != nil {
+			st.SeedScheduleEnabled = *p.SeedScheduleEnabled
+		}
+		if p.SeedScheduleStart != nil {
+			st.SeedScheduleStart = strings.TrimSpace(*p.SeedScheduleStart)
+		}
+		if p.SeedScheduleEnd != nil {
+			st.SeedScheduleEnd = strings.TrimSpace(*p.SeedScheduleEnd)
+		}
 		if p.Language != nil {
 			if v := strings.TrimSpace(*p.Language); v != "" {
 				st.Language = v
@@ -347,8 +363,15 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	s.d.Src.SetGDAPI(cur.GDAPI)
 	s.d.Cache.SetMaxBytes(cur.CacheLimitBytes())
+	evicted, freed, eerr := s.d.Cache.EnforceLimit()
+	if eerr != nil {
+		s.d.Logf("[cache] 按新上限主动清理失败: %v", eerr)
+	} else if evicted > 0 {
+		s.d.Logf("[cache] 按新上限自动清理 %d 首最久未使用缓存（释放 %d 字节）", evicted, freed)
+	}
 	if s.d.P2P != nil {
 		s.d.P2P.SetSeeding(cur.Seeding)
+		s.d.P2P.SetSeedControl(cur.SeedUploadLimitKB, cur.SeedScheduleEnabled, cur.SeedScheduleStart, cur.SeedScheduleEnd)
 		if cur.Seeding {
 			s.d.P2P.PublishAsync()
 		}
@@ -1301,6 +1324,9 @@ func (s *Server) serveAudioHash(w http.ResponseWriter, r *http.Request, hash str
 		return
 	}
 	defer rc.Close()
+	// 正在读取播放的音频在读取期间 pin 住，避免自动清理在 Windows 上遇到文件占用。
+	s.d.Cache.PinHash(hash)
+	defer s.d.Cache.UnpinHash(hash)
 	w.Header().Set("Content-Type", cache.ContentType(meta.Ext))
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("Cache-Control", "no-store")

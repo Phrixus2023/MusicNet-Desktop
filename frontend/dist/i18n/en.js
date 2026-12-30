@@ -659,5 +659,22 @@ window.I18N_DICTS.en = {
   "已生成新的同步码": "New sync code generated",
   "已触发同步": "Sync triggered",
   "请填写同步码": "Please enter a sync code",
-  "在其他设备打开设备同步并粘贴同一个同步码，即可自动同步收藏歌曲、收藏歌单、我的歌单与可同步设置（音质、平台、语言、缓存上限等）；同步内容会加密后经 Yao 网络传输，缓存目录和本地曲库路径不会同步。": "Enable device sync on other devices and paste the same sync code to automatically sync favorite tracks, favorite playlists, my playlists and syncable settings (quality, platform, language, cache limit, etc.). Sync content is encrypted over the Yao network; cache directories and local library paths are not synced."
+  "在其他设备打开设备同步并粘贴同一个同步码，即可自动同步收藏歌曲、收藏歌单、我的歌单与可同步设置（音质、平台、语言、缓存上限等）；同步内容会加密后经 Yao 网络传输，缓存目录和本地曲库路径不会同步。": "Enable device sync on other devices and paste the same sync code to automatically sync favorite tracks, favorite playlists, my playlists and syncable settings (quality, platform, language, cache limit, etc.). Sync content is encrypted over the Yao network; cache directories and local library paths are not synced.",
+  "已达上限，新增缓存时会自动清理最久未使用的内容": "Limit reached; the least recently used unprotected cache will be evicted when adding new tracks",
+  "做种上传限速": "Seeding upload limit",
+  "保存限速": "Save limit",
+  "当前上限 {n} KB/s": "Current limit: {n} KB/s",
+  "不限速": "Unlimited",
+  "做种时段": "Seeding hours",
+  "当前全天允许做种": "Seeding allowed all day",
+  "做种已关闭，当前不会向其他节点上传音频": "Seeding is off; no audio is uploaded to peers",
+  "当前处于做种时段，允许上传": "Inside seeding hours; uploads allowed",
+  "当前不在做种时段，已暂停音频上传": "Outside seeding hours; audio uploads paused",
+  "保存时段": "Save hours",
+  "上传限速只限制音乐音频做种流量；做种时段外暂停音频上传，目录、歌单与更新包不受影响。跨午夜可填写如 23:00 → 07:00。": "The upload limit applies only to music audio seeding traffic. Outside seeding hours audio uploads are paused; catalogs, playlists and update packages are unaffected. Overnight ranges such as 23:00 → 07:00 are supported.",
+  "请输入 0–1048576 之间的整数（KB/s，0 或留空表示不限）": "Enter an integer between 0 and 1048576 (KB/s; 0 or empty means unlimited)",
+  "做种上传限速已设为 {n} KB/s": "Seeding upload limit set to {n} KB/s",
+  "做种上传限速已关闭（不限）": "Seeding upload limit disabled (unlimited)",
+  "请填写有效的开始和结束时间（HH:MM）": "Enter valid start and end times (HH:MM)",
+  "做种时段已保存": "Seeding hours saved"
 };

@@ -3,9 +3,11 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,9 +40,17 @@ type Settings struct {
 	// LibraryDirs 是用户额外添加的本地曲库文件夹列表（可多个，支持 NAS 路径）。
 	// 程序会扫描这些文件夹里的音乐直接加入本地曲库并共享，不会复制或移动原文件。
 	LibraryDirs []string `json:"library_dirs,omitempty"`
-	// CacheLimitGB 是下载缓存目录的容量上限（GB）；0 表示不限。达到上限后不再新增缓存曲目，
-	// 已缓存的曲目仍可正常播放与共享（不做自动删除）。
+	// CacheLimitGB 是下载缓存目录的容量上限（GB）；0 表示不限。
+	// 达到上限时按最近访问时间自动清理非收藏 / 非歌单 / 非最近播放的缓存，为新媒体腾出空间。
 	CacheLimitGB float64 `json:"cache_limit_gb,omitempty"`
+	// SeedUploadLimitKB 是做种（音乐音频上传）的全局限速，单位 KB/s；0 表示不限速。
+	SeedUploadLimitKB int `json:"seed_upload_limit_kb,omitempty"`
+	// SeedScheduleEnabled 控制是否只在指定时段内允许音乐音频做种上传。
+	SeedScheduleEnabled bool `json:"seed_schedule_enabled,omitempty"`
+	// SeedScheduleStart / SeedScheduleEnd 是做种时段（本地时间 HH:MM）。
+	// 跨午夜填写如 23:00 → 07:00；开始与结束相同表示全天允许。
+	SeedScheduleStart string `json:"seed_schedule_start,omitempty"`
+	SeedScheduleEnd   string `json:"seed_schedule_end,omitempty"`
 	// Language 是界面语言（system 跟随系统 / zh-CN / en / ja / ko / ru / es 等）。
 	Language string `json:"language,omitempty"`
 	// DiscoveryURL 是公网节点发现服务器地址（如 https://musicnet.example.com）；
@@ -60,22 +70,28 @@ type Settings struct {
 // SyncSettings 是会在自有设备间同步的设置子集。
 // 缓存目录、本地曲库文件夹等与具体设备路径相关的字段不参与同步。
 type SyncSettings struct {
-	Quality         string  `json:"quality"`
-	Platform        string  `json:"platform"`
-	P2PEnabled      bool    `json:"p2p_enabled"`
-	Seeding         bool    `json:"seeding"`
-	CacheLimitGB    float64 `json:"cache_limit_gb,omitempty"`
-	Language        string  `json:"language,omitempty"`
-	DiscoveryURL    string  `json:"discovery_url"`
-	ShareNowPlaying bool    `json:"share_now_playing"`
-	UpdatedAt       int64   `json:"updated_at"`
+	Quality             string  `json:"quality"`
+	Platform            string  `json:"platform"`
+	P2PEnabled          bool    `json:"p2p_enabled"`
+	Seeding             bool    `json:"seeding"`
+	CacheLimitGB        float64 `json:"cache_limit_gb,omitempty"`
+	SeedUploadLimitKB   int     `json:"seed_upload_limit_kb,omitempty"`
+	SeedScheduleEnabled bool    `json:"seed_schedule_enabled,omitempty"`
+	SeedScheduleStart   string  `json:"seed_schedule_start,omitempty"`
+	SeedScheduleEnd     string  `json:"seed_schedule_end,omitempty"`
+	Language            string  `json:"language,omitempty"`
+	DiscoveryURL        string  `json:"discovery_url"`
+	ShareNowPlaying     bool    `json:"share_now_playing"`
+	UpdatedAt           int64   `json:"updated_at"`
 }
 
 // SyncView 提取可跨设备同步的设置。
 func (s Settings) SyncView() SyncSettings {
 	return SyncSettings{
 		Quality: s.Quality, Platform: s.Platform, P2PEnabled: s.P2PEnabled, Seeding: s.Seeding,
-		CacheLimitGB: s.CacheLimitGB, Language: s.Language, DiscoveryURL: s.DiscoveryURL,
+		CacheLimitGB: s.CacheLimitGB, SeedUploadLimitKB: s.SeedUploadLimitKB,
+		SeedScheduleEnabled: s.SeedScheduleEnabled, SeedScheduleStart: s.SeedScheduleStart, SeedScheduleEnd: s.SeedScheduleEnd,
+		Language: s.Language, DiscoveryURL: s.DiscoveryURL,
 		ShareNowPlaying: s.ShareNowPlaying, UpdatedAt: s.UpdatedAt,
 	}
 }
@@ -90,14 +106,16 @@ func (s Settings) CacheLimitBytes() int64 {
 
 func defaults() Settings {
 	return Settings{
-		Quality:         QualityHigh,
-		Platform:        "netease",
-		P2PEnabled:      true,
-		Seeding:         true,
-		GDAPI:           DefaultGDAPI,
-		Language:        "system",
-		DiscoveryURL:    DefaultDiscoveryURL,
-		ShareNowPlaying: true,
+		Quality:           QualityHigh,
+		Platform:          "netease",
+		P2PEnabled:        true,
+		Seeding:           true,
+		GDAPI:             DefaultGDAPI,
+		Language:          "system",
+		DiscoveryURL:      DefaultDiscoveryURL,
+		ShareNowPlaying:   true,
+		SeedScheduleStart: "23:00",
+		SeedScheduleEnd:   "07:00",
 	}
 }
 
@@ -144,6 +162,15 @@ func normalize(s Settings) Settings {
 	if s.CacheLimitGB < 0 || math.IsNaN(s.CacheLimitGB) || math.IsInf(s.CacheLimitGB, 0) {
 		s.CacheLimitGB = 0
 	}
+	if s.SeedUploadLimitKB < 0 {
+		s.SeedUploadLimitKB = 0
+	}
+	const maxSeedLimitKB = 1048576 // 1 GB/s 上限，防止误填极端数值
+	if s.SeedUploadLimitKB > maxSeedLimitKB {
+		s.SeedUploadLimitKB = maxSeedLimitKB
+	}
+	s.SeedScheduleStart = normalizeHHMM(s.SeedScheduleStart, d.SeedScheduleStart)
+	s.SeedScheduleEnd = normalizeHHMM(s.SeedScheduleEnd, d.SeedScheduleEnd)
 	if strings.TrimSpace(s.Language) == "" {
 		s.Language = d.Language
 	}
@@ -168,6 +195,20 @@ func normalize(s Settings) Settings {
 		s.LibraryDirs = out
 	}
 	return s
+}
+
+// normalizeHHMM 规范化 HH:MM 时间（允许 H:MM），非法时回落到 fallback。
+func normalizeHHMM(v, fallback string) string {
+	parts := strings.Split(strings.TrimSpace(v), ":")
+	if len(parts) != 2 {
+		return fallback
+	}
+	h, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+	m, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if err1 != nil || err2 != nil || h < 0 || h > 23 || m < 0 || m > 59 {
+		return fallback
+	}
+	return fmt.Sprintf("%02d:%02d", h, m)
 }
 
 // Get 返回当前设置的副本。
@@ -219,6 +260,10 @@ func (s *Store) ApplySync(v SyncSettings) (Settings, bool, error) {
 	next.P2PEnabled = v.P2PEnabled
 	next.Seeding = v.Seeding
 	next.CacheLimitGB = v.CacheLimitGB
+	next.SeedUploadLimitKB = v.SeedUploadLimitKB
+	next.SeedScheduleEnabled = v.SeedScheduleEnabled
+	next.SeedScheduleStart = v.SeedScheduleStart
+	next.SeedScheduleEnd = v.SeedScheduleEnd
 	next.Language = v.Language
 	next.DiscoveryURL = v.DiscoveryURL
 	next.ShareNowPlaying = v.ShareNowPlaying

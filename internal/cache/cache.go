@@ -59,6 +59,8 @@ type Meta struct {
 	TrackID  string `json:"track_id,omitempty"`
 	Parts    []Part `json:"parts"`
 	AddedAt  int64  `json:"added_at"`
+	// LastAccessAt 是最近一次本地播放 / P2P 供块的时间（毫秒）；容量上限触发自动淘汰时按此做 LRU 排序。
+	LastAccessAt int64 `json:"last_access_at,omitempty"`
 }
 
 // Catalog 是整个共享目录的索引（catalog.json）。
@@ -85,6 +87,10 @@ type Store struct {
 	localFiles map[string]LocalFileState
 	// maxBytes 是托管缓存（audio/ 目录）的容量上限，0 表示不限。
 	maxBytes int64
+	// protect 返回不应被自动淘汰的曲目键集合（收藏、歌单、最近播放等，由上层注入）。
+	protect func() map[string]bool
+	// pins 记录当前正在播放 / 读取的音频哈希，自动淘汰时跳过。
+	pins map[string]int
 }
 
 // Open 打开（或初始化）缓存目录。
@@ -92,7 +98,7 @@ func Open(dir, node string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "audio"), 0o755); err != nil {
 		return nil, err
 	}
-	s := &Store{Dir: dir, cat: &Catalog{Version: 1, Node: node, Tracks: map[string]*Meta{}}, ext: map[string]ExtInfo{}, localFiles: map[string]LocalFileState{}}
+	s := &Store{Dir: dir, cat: &Catalog{Version: 1, Node: node, Tracks: map[string]*Meta{}}, ext: map[string]ExtInfo{}, localFiles: map[string]LocalFileState{}, pins: map[string]int{}}
 	catPath := filepath.Join(dir, "catalog.json")
 	raw, err := os.ReadFile(catPath)
 	switch {
@@ -193,9 +199,15 @@ func (s *Store) Add(data []byte, m Meta) (*Meta, error) {
 			}
 		}
 		if !alreadyManaged && s.maxBytes > 0 {
+			size := int64(len(data))
+			if size > s.maxBytes {
+				return nil, fmt.Errorf("%w（单曲 %s 超过容量上限 %s）", ErrCacheLimit, formatCacheBytes(size), formatCacheBytes(s.maxBytes))
+			}
 			used := s.managedBytesLocked()
-			if used+int64(len(data)) > s.maxBytes {
-				return nil, s.cacheLimitErrLocked(used)
+			if used+size > s.maxBytes {
+				if _, err := s.makeRoomLocked(size); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -230,6 +242,9 @@ func (s *Store) Add(data []byte, m Meta) (*Meta, error) {
 	}
 	if old, ok := s.cat.Tracks[meta.Key]; ok && old != nil && old.Hash == hash && old.AddedAt != 0 {
 		meta.AddedAt = old.AddedAt
+	}
+	if meta.LastAccessAt == 0 {
+		meta.LastAccessAt = time.Now().UnixMilli()
 	}
 	s.cat.Tracks[meta.Key] = &meta
 	s.cat.UpdatedAt = time.Now().UnixMilli()
@@ -402,6 +417,7 @@ func (s *Store) byHashLocked(hash string) (*Meta, bool) {
 }
 
 // SetMaxBytes 设置托管缓存容量上限（字节）；<=0 表示不限。
+// 修改本身不立即删除文件，调用 EnforceLimit 可按新上限主动清理。
 func (s *Store) SetMaxBytes(n int64) {
 	if n < 0 {
 		n = 0
@@ -409,6 +425,64 @@ func (s *Store) SetMaxBytes(n int64) {
 	s.mu.Lock()
 	s.maxBytes = n
 	s.mu.Unlock()
+}
+
+// SetProtector 设置自动淘汰时的保护集合回调（例如收藏歌曲、我的歌单、最近播放）。
+func (s *Store) SetProtector(fn func() map[string]bool) {
+	s.mu.Lock()
+	s.protect = fn
+	s.mu.Unlock()
+}
+
+// PinHash / UnpinHash 在读取或播放某个音频期间避免它被自动淘汰。
+func (s *Store) PinHash(hash string) {
+	if hash == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.pins == nil {
+		s.pins = map[string]int{}
+	}
+	s.pins[hash]++
+	s.mu.Unlock()
+}
+
+func (s *Store) UnpinHash(hash string) {
+	if hash == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.pins[hash] <= 1 {
+		delete(s.pins, hash)
+	} else {
+		s.pins[hash]--
+	}
+	s.mu.Unlock()
+}
+
+// TouchByHash 更新某个音频所有目录条目的最近访问时间（LRU 排序依据）。
+// 这里只更新内存索引，后续 Add/Remove/EnforceLimit 保存目录时自然落盘。
+func (s *Store) TouchByHash(hash string) bool {
+	if hash == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.touchHashLocked(hash)
+}
+
+func (s *Store) touchHashLocked(hash string) bool {
+	now := time.Now().UnixMilli()
+	changed := false
+	for _, m := range s.cat.Tracks {
+		if m != nil && m.Hash == hash {
+			if now > m.LastAccessAt {
+				m.LastAccessAt = now
+			}
+			changed = true
+		}
+	}
+	return changed
 }
 
 // MaxBytes 返回当前托管缓存容量上限（0 = 不限）。
@@ -442,8 +516,184 @@ func (s *Store) managedBytesLocked() int64 {
 	return total
 }
 
-// CheckCapacity 在开始下载/取回之前检查缓存是否已经达到上限。
-// 未达上限时返回 nil（单首音频过大仍会在 Add 时按实际大小精确拒绝）。
+type evictCandidate struct {
+	hash     string
+	keys     []string
+	accessAt int64
+	addedAt  int64
+	size     int64
+}
+
+func (s *Store) protectSetLocked() map[string]bool {
+	if s.protect == nil {
+		return nil
+	}
+	return s.protect()
+}
+
+func metaAccessTime(m *Meta) int64 {
+	if m == nil {
+		return 0
+	}
+	if m.LastAccessAt > 0 {
+		return m.LastAccessAt
+	}
+	return m.AddedAt
+}
+
+// evictCandidatesLocked 返回按 LRU 排序的可淘汰音频哈希组（同一哈希的多个别名作为一组），
+// 以及可释放的总字节数。收藏 / 歌单 / 最近播放等保护键与当前 pins 中的音频不会被选中。
+func (s *Store) evictCandidatesLocked() ([]evictCandidate, int64) {
+	protected := s.protectSetLocked()
+	groups := map[string]*evictCandidate{}
+	groupProtected := map[string]bool{}
+	for key, m := range s.cat.Tracks {
+		if m == nil || m.Hash == "" || len(m.Parts) == 0 || m.Size <= 0 {
+			continue
+		}
+		if _, isExt := s.ext[m.Hash]; isExt {
+			continue
+		}
+		g := groups[m.Hash]
+		if g == nil {
+			g = &evictCandidate{hash: m.Hash, size: m.Size}
+			groups[m.Hash] = g
+		}
+		g.keys = append(g.keys, key)
+		if at := metaAccessTime(m); at > g.accessAt {
+			g.accessAt = at
+		}
+		if m.AddedAt > g.addedAt {
+			g.addedAt = m.AddedAt
+		}
+		if (protected != nil && protected[key]) || s.pins[m.Hash] > 0 {
+			groupProtected[m.Hash] = true
+		}
+	}
+	out := make([]evictCandidate, 0, len(groups))
+	var total int64
+	for hash, g := range groups {
+		if groupProtected[hash] {
+			continue
+		}
+		out = append(out, *g)
+		total += g.size
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].accessAt != out[j].accessAt {
+			return out[i].accessAt < out[j].accessAt
+		}
+		if out[i].addedAt != out[j].addedAt {
+			return out[i].addedAt < out[j].addedAt
+		}
+		return out[i].hash < out[j].hash
+	})
+	return out, total
+}
+
+// evictHashLocked 删除一个音频哈希对应的全部目录条目及其托管分段文件。
+func (s *Store) evictHashLocked(hash string) (removed int, freed int64, err error) {
+	var ref *Meta
+	var keys []string
+	for key, m := range s.cat.Tracks {
+		if m == nil || m.Hash != hash {
+			continue
+		}
+		if ref == nil {
+			ref = m
+			ref.Parts = append([]Part(nil), m.Parts...)
+		}
+		keys = append(keys, key)
+	}
+	if ref == nil {
+		return 0, 0, nil
+	}
+	if _, isExt := s.ext[hash]; isExt {
+		return 0, 0, nil
+	}
+	for _, p := range ref.Parts {
+		abs := filepath.Join(s.Dir, filepath.FromSlash(p.Path))
+		if e := os.Remove(abs); e != nil && !os.IsNotExist(e) {
+			// 文件被占用时保留该条目，跳过此候选让调用方尝试下一首。
+			return 0, 0, e
+		}
+		freed += p.Size
+	}
+	for _, key := range keys {
+		delete(s.cat.Tracks, key)
+	}
+	s.cat.UpdatedAt = time.Now().UnixMilli()
+	return len(keys), freed, nil
+}
+
+// makeRoomLocked 在写入新音频前按 LRU 自动清理非保护缓存，直到腾出 need 字节。
+func (s *Store) makeRoomLocked(need int64) (int64, error) {
+	used := s.managedBytesLocked()
+	if s.maxBytes <= 0 || used+need <= s.maxBytes {
+		return 0, nil
+	}
+	needFree := used + need - s.maxBytes
+	cands, total := s.evictCandidatesLocked()
+	if total < needFree {
+		return 0, s.cacheLimitErrLocked(used)
+	}
+	var freed int64
+	for _, c := range cands {
+		if freed >= needFree {
+			break
+		}
+		_, f, err := s.evictHashLocked(c.hash)
+		if err != nil {
+			continue
+		}
+		freed += f
+	}
+	if freed > 0 {
+		if err := s.saveLocked(); err != nil {
+			return freed, err
+		}
+	}
+	if freed < needFree {
+		return freed, s.cacheLimitErrLocked(used - freed)
+	}
+	return freed, nil
+}
+
+// EnforceLimit 按当前容量上限淘汰超出部分的最久未使用缓存（保护集合与正在读取的音频除外）。
+// 返回淘汰的音频数量与释放字节数；保护内容导致仍超限时保留现状并返回 nil。
+func (s *Store) EnforceLimit() (evicted int, freed int64, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.maxBytes <= 0 {
+		return 0, 0, nil
+	}
+	used := s.managedBytesLocked()
+	if used <= s.maxBytes {
+		return 0, 0, nil
+	}
+	needFree := used - s.maxBytes
+	cands, _ := s.evictCandidatesLocked()
+	for _, c := range cands {
+		if freed >= needFree {
+			break
+		}
+		n, f, e := s.evictHashLocked(c.hash)
+		if e != nil {
+			continue
+		}
+		evicted += n
+		freed += f
+	}
+	if freed > 0 {
+		if err := s.saveLocked(); err != nil {
+			return evicted, freed, err
+		}
+	}
+	return evicted, freed, nil
+}
+
+// CheckCapacity 在开始下载/取回之前检查缓存是否已经达到上限且没有任何可自动清理的候选。
+// 如果存在可淘汰的非保护缓存，返回 nil（Add 会按实际大小精确腾挪）。
 func (s *Store) CheckCapacity() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -451,14 +701,17 @@ func (s *Store) CheckCapacity() error {
 		return nil
 	}
 	used := s.managedBytesLocked()
-	if used >= s.maxBytes {
-		return s.cacheLimitErrLocked(used)
+	if used < s.maxBytes {
+		return nil
 	}
-	return nil
+	if _, evictable := s.evictCandidatesLocked(); evictable > 0 {
+		return nil
+	}
+	return s.cacheLimitErrLocked(used)
 }
 
 func (s *Store) cacheLimitErrLocked(used int64) error {
-	return fmt.Errorf("%w（当前缓存 %s / 上限 %s），请在节点页调大容量上限或清理缓存", ErrCacheLimit, formatCacheBytes(used), formatCacheBytes(s.maxBytes))
+	return fmt.Errorf("%w（当前缓存 %s / 上限 %s），可调大容量上限、清理收藏/歌单外的缓存，或移除部分保护曲目后再试", ErrCacheLimit, formatCacheBytes(used), formatCacheBytes(s.maxBytes))
 }
 
 func formatCacheBytes(n int64) string {
@@ -522,6 +775,9 @@ func (s *Store) OpenAudio(hash string) (io.ReadSeekCloser, int64, error) {
 	}
 	s.mu.Lock()
 	ext, isExt := s.ext[m.Hash]
+	if !isExt {
+		s.touchHashLocked(m.Hash)
+	}
 	s.mu.Unlock()
 	if isExt {
 		f, err := os.Open(ext.Path)

@@ -442,6 +442,32 @@ func (l *Library) ClearHistory() error {
 	return err
 }
 
+// ProtectedTrackKeys 返回自动清理缓存时不应淘汰的曲目键集合：
+// 收藏歌曲、收藏歌单曲目、我的歌单曲目以及最近 50 条播放历史。
+func (l *Library) ProtectedTrackKeys() map[string]bool {
+	out := map[string]bool{}
+	queries := []string{
+		`SELECT track_key FROM favorites`,
+		`SELECT track_key FROM list_items`,
+		`SELECT pi.track_key FROM playlist_items pi JOIN playlist_favorites pf ON pf.playlist_key = pi.playlist_key`,
+		`SELECT track_key FROM history ORDER BY id DESC LIMIT 50`,
+	}
+	for _, q := range queries {
+		rows, err := l.db.Query(q)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var k string
+			if rows.Scan(&k) == nil && strings.TrimSpace(k) != "" {
+				out[k] = true
+			}
+		}
+		rows.Close()
+	}
+	return out
+}
+
 // ---------- 曲目 → 缓存 ----------
 
 // SetTrackCache 记录某首歌对应的本地缓存音频哈希。

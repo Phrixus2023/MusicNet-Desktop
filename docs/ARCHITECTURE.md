@@ -77,7 +77,7 @@ headless 模式（`-headless`）复用同一套 core / server，只是把 `Serve
 - 局域网：`mdns.AnnounceID(selfID, cardText, 20s)` 广播 + 每 15 秒 `mdns.Browse(1200ms)` 发现 → 验签 → 建立会话（与 yaod / yaoapp 互通）
 - 跨网络：手动粘贴见面卡 `AddPeerCard`（`meeting.DecodeCard` + `Verify`，拒绝本机卡）；对端持久化在 `p2p/peers.json`
 - 保活：每 20 秒检查，会话 alive 发 `dht.Ping`，否则重新 `node.Dial`
-- DHT 桥：`dht.NewBridge(selfID, nodeSender, table, store)`；`session_open` / `message` 事件分别喂给 `br.Learn` 与 `br.HandleMessage`；本地 `dht.Store` 上限调到 131072 条 / 2GB
+- DHT 桥：`dht.NewBridge(selfID, nodeSender, table, store)`；`session_open` / `message` 事件分别喂给 `br.Learn` 与 `br.HandleMessage`；本地 `dht.Store` 上限调到 131072 条 / 512MB
 
 ### 5.2 为什么不用 Yao 的 workspace 目录共享
 
@@ -135,7 +135,9 @@ catalog.json ── SHA-256 = 指针 hash ── chunk 清单 file:<hash> ──
 ### 5.7 吞吐与限制
 
 - Yao `NodeBridge` 出站限速 20 RPC/秒（突发 20）、入站 30/秒：4.4MB 歌曲 ≈ 130 个 32KB 块，同机双实例实测取回约 6 秒（先约 7 秒发布完）
-- 本地 `dht.Store` 是内存态（2GB 上限，按 TTL 过期）：进程重启后由启动时的发布重新填充
+- 本地 `dht.Store` 是内存态（上限 131072 条 / 512MB，按 TTL 过期）：进程重启后由启动时的发布重新填充；共享音频本体从磁盘按需读取 32KB 块，不整段常驻 DHT 内存
+- 节点页可设置做种上传限速（KB/s）与做种时段（支持跨午夜）；做种关闭或不在时段内时，`handleLocalAudioFindValue` 直接不响应音频块请求，由对端回退其它节点 / 在线音源；限速通过异步 worker 预约发送时间实现，不阻塞节点事件循环
+- 缓存达到容量上限时按 LRU 自动淘汰非保护音频（同一哈希的别名作为一组整体删除）；收藏歌曲、收藏 / 我的歌单曲目、最近 50 条播放历史通过 `Library.ProtectedTrackKeys` 注入保护集合，正在播放的音频另由 `PinHash` 保护
 - 每 25 分钟全量重发一次内容以续期 TTL（块键内容寻址不变，本地 store 只覆盖不重复占内存）
 
 ## 6. 前端

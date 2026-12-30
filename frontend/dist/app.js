@@ -77,7 +77,7 @@
     view: 'search', // search | playlist | lists | list | shared | radio | history | feed | p2p
     status: null,
     platforms: [],
-    settings: { quality: 'high', platform: 'netease', p2p_enabled: true, seeding: true, share_now_playing: true, language: SYSTEM_LANG },
+    settings: { quality: 'high', platform: 'netease', p2p_enabled: true, seeding: true, share_now_playing: true, language: SYSTEM_LANG, seed_upload_limit_kb: 0, seed_schedule_enabled: false, seed_schedule_start: '23:00', seed_schedule_end: '07:00' },
     search: { q: '', platform: '', type: 'tracks', loading: false, error: '', tracks: [], playlists: [], searched: false, page: 1, pageSize: 20, hasMore: false },
     playlistView: null, // { key, playlist, tracks, loading, error }
     playlistFrom: null, // 打开歌单/专辑前所在的视图（决定返回按钮回哪里）
@@ -100,7 +100,7 @@
     now: { data: null, loading: false, error: '', seq: 0, at: 0, peerSig: '' },
     upd: { status: null, loading: false, polling: false, error: '' },
     about: { info: null, loading: false, error: '', help: null, helpLoading: false, helpError: '', changelog: null, changelogLoading: false, changelogError: '' },
-    cache: { input: null, libInput: '', limitInput: null, task: null, polling: false },
+    cache: { input: null, libInput: '', limitInput: null, seedLimitInput: null, seedStartInput: null, seedEndInput: null, task: null, polling: false },
     queue: [],
     queueIndex: -1,
     current: null, // { track, hash, ext, origin, peer, peerName }
@@ -1751,7 +1751,7 @@
       : (limitGB > 0 ? String(limitGB) : '');
     const overLimit = limitGB > 0 && managedBytes >= limitGB * (1 << 30);
     const limitHint = overLimit
-      ? T('已达上限，不再新增缓存')
+      ? T('已达上限，新增缓存时会自动清理最久未使用的内容')
       : (limitGB > 0
         ? T('已用 {used} / 上限 {limit} GB', { used: fmtBytes(managedBytes), limit: limitGB })
         : T('已用 {used} · 不限', { used: fmtBytes(managedBytes) }));
@@ -2033,6 +2033,44 @@
     </section>`;
   }
 
+  function seedControlHtml() {
+    const settings = S.settings || {};
+    const st = S.p2p.status || {};
+    const curLimit = Number(settings.seed_upload_limit_kb) || 0;
+    const limitVal = (S.cache.seedLimitInput !== null && S.cache.seedLimitInput !== undefined)
+      ? S.cache.seedLimitInput
+      : (curLimit > 0 ? String(curLimit) : '');
+    const schedOn = !!settings.seed_schedule_enabled;
+    const startVal = (S.cache.seedStartInput !== null && S.cache.seedStartInput !== undefined)
+      ? S.cache.seedStartInput
+      : (settings.seed_schedule_start || '23:00');
+    const endVal = (S.cache.seedEndInput !== null && S.cache.seedEndInput !== undefined)
+      ? S.cache.seedEndInput
+      : (settings.seed_schedule_end || '07:00');
+    let stateText = T('当前全天允许做种');
+    if (settings.seeding === false) stateText = T('做种已关闭，当前不会向其他节点上传音频');
+    else if (schedOn) stateText = st.seed_schedule_active === false ? T('当前不在做种时段，已暂停音频上传') : T('当前处于做种时段，允许上传');
+    return `<div class="seed-control cache-card">
+      <div class="cache-limit-row">
+        <span class="cache-limit-label">${T('做种上传限速')}</span>
+        <input type="number" id="seed-limit-input" min="0" max="1048576" step="16" placeholder="${T('不限')}" value="${esc(limitVal)}">
+        <span class="cache-limit-unit">KB/s</span>
+        <button class="btn sm" data-act="seed-save-limit">${T('保存限速')}</button>
+        <span class="muted">${curLimit > 0 ? esc(T('当前上限 {n} KB/s', { n: curLimit })) : T('不限速')}</span>
+      </div>
+      <div class="cache-limit-row">
+        <span class="cache-limit-label">${T('做种时段')}</span>
+        ${switchHtml('toggle-seed-schedule', schedOn)}
+        ${schedOn ? `<input type="time" id="seed-start-input" class="seed-time-input" value="${esc(startVal)}">
+        <span class="cache-limit-unit">→</span>
+        <input type="time" id="seed-end-input" class="seed-time-input" value="${esc(endVal)}">
+        <button class="btn sm" data-act="seed-save-schedule">${T('保存时段')}</button>` : ''}
+        <span class="muted">${esc(stateText)}</span>
+      </div>
+      <p class="hint">${T('上传限速只限制音乐音频做种流量；做种时段外暂停音频上传，目录、歌单与更新包不受影响。跨午夜可填写如 23:00 → 07:00。')}</p>
+    </div>`;
+  }
+
   function tplP2P() {
     const st = S.p2p.status;
     const peers = S.p2p.peers || [];
@@ -2082,6 +2120,7 @@
             <div class="card-row"><span>${T('本地曲库（已添加的文件夹）')}</span><span>${T('{n} 首 · {size}', { n: Number(cacheInfo.local_tracks) || 0, size: fmtBytes(Number(cacheInfo.local_bytes) || 0) })}</span></div>
             <div class="card-row"><span>${T('最近发布')}</span><span>${publishInfo}</span></div>
             <div class="card-row"><span>${T('做种（把缓存分享给网络）')}</span>${switchHtml('toggle-seeding', !!settings.seeding)}</div>
+            ${seedControlHtml()}
             <div class="card-row"><span>${T('共享正在听（让网络看到我在听什么）')}</span>${switchHtml('toggle-share-now', settings.share_now_playing !== false)}</div>
             <div class="card-row"><span>${T('取歌时优先走 P2P')}</span>${switchHtml('toggle-p2p', !!settings.p2p_enabled)}</div>
             <div class="card-row"><span>${T('首选音质')}</span>${qualitySel}</div>
@@ -4940,7 +4979,7 @@
     } catch (_) { /* 设备同步状态失败同样不影响节点页 */ }
     if (S.view === 'p2p') {
       const ae = document.activeElement;
-      const typing = ae && (ae.id === 'peer-card' || ae.id === 'cache-dir-input' || ae.id === 'cache-lib-input' || ae.id === 'cache-limit-input' || ae.id === 'device-sync-key');
+      const typing = ae && (ae.id === 'peer-card' || ae.id === 'cache-dir-input' || ae.id === 'cache-lib-input' || ae.id === 'cache-limit-input' || ae.id === 'device-sync-key' || ae.id === 'seed-limit-input' || ae.id === 'seed-start-input' || ae.id === 'seed-end-input');
       if (typing || document.querySelector('#view .dd.open')) { renderSideFoot(); return; } // 正在输入或展开下拉时不重绘，避免打断
       renderViewKeepScroll();
     }
@@ -4968,7 +5007,7 @@
     if (S.view === 'search' && S.search.loading) return;
     if (S.view === 'p2p' || S.view === 'shared') {
       const ae = document.activeElement;
-      if ((ae && (ae.id === 'peer-card' || ae.id === 'cache-dir-input' || ae.id === 'cache-lib-input' || ae.id === 'cache-limit-input' || ae.id === 'device-sync-key')) || document.querySelector('#view .dd.open')) return;
+      if ((ae && (ae.id === 'peer-card' || ae.id === 'cache-dir-input' || ae.id === 'cache-lib-input' || ae.id === 'cache-limit-input' || ae.id === 'device-sync-key' || ae.id === 'seed-limit-input' || ae.id === 'seed-start-input' || ae.id === 'seed-end-input')) || document.querySelector('#view .dd.open')) return;
     }
     const ae = document.activeElement;
     const focusId = (S.view === 'search' && ae && ae.id === 'q') ? 'q' : null;
@@ -5286,6 +5325,45 @@
       S.settings = st;
       S.cache.limitInput = null;
       toast(limit > 0 ? T('缓存容量上限已设为 {n} GB', { n: limit }) : '缓存容量上限已关闭（不限）');
+    } catch (e) {
+      toast(e.message || '保存失败');
+    }
+    await refreshStatus();
+    await loadP2P();
+    if (S.view === 'p2p') renderViewKeepScroll();
+  }
+
+  async function saveSeedLimit(raw) {
+    const s = String(raw === undefined || raw === null ? '' : raw).trim();
+    const v = s === '' ? 0 : Number(s);
+    if (!isFinite(v) || v < 0 || v > 1048576) { toast(T('请输入 0–1048576 之间的整数（KB/s，0 或留空表示不限）')); return; }
+    const limit = Math.round(v);
+    try {
+      const st = await api('PUT', '/api/settings', { seed_upload_limit_kb: limit });
+      S.settings = st;
+      S.cache.seedLimitInput = null;
+      toast(limit > 0 ? T('做种上传限速已设为 {n} KB/s', { n: limit }) : T('做种上传限速已关闭（不限）'));
+    } catch (e) {
+      toast(e.message || '保存失败');
+    }
+    await refreshStatus();
+    await loadP2P();
+    if (S.view === 'p2p') renderViewKeepScroll();
+  }
+
+  async function saveSeedSchedule() {
+    const startEl = $('#seed-start-input');
+    const endEl = $('#seed-end-input');
+    const start = String(startEl ? startEl.value : (S.cache.seedStartInput || S.settings.seed_schedule_start || '')).trim();
+    const end = String(endEl ? endEl.value : (S.cache.seedEndInput || S.settings.seed_schedule_end || '')).trim();
+    const re = /^([01]\d|2[0-3]):[0-5]\d$/;
+    if (!re.test(start) || !re.test(end)) { toast(T('请填写有效的开始和结束时间（HH:MM）')); return; }
+    try {
+      const st = await api('PUT', '/api/settings', { seed_schedule_start: start, seed_schedule_end: end });
+      S.settings = st;
+      S.cache.seedStartInput = null;
+      S.cache.seedEndInput = null;
+      toast(T('做种时段已保存'));
     } catch (e) {
       toast(e.message || '保存失败');
     }
@@ -5620,6 +5698,14 @@
         await saveCacheLimit(inp ? inp.value : (S.cache.limitInput || ''));
         break;
       }
+      case 'seed-save-limit': {
+        const inp = $('#seed-limit-input');
+        await saveSeedLimit(inp ? inp.value : (S.cache.seedLimitInput || ''));
+        break;
+      }
+      case 'seed-save-schedule':
+        await saveSeedSchedule();
+        break;
       case 'cache-default-dir':
         await applyCacheDir('');
         break;
@@ -5691,6 +5777,7 @@
     const el = e.target.closest('[data-act]');
     if (!el) return;
     if (el.dataset.act === 'toggle-seeding') await saveSettings({ seeding: el.checked });
+    else if (el.dataset.act === 'toggle-seed-schedule') await saveSettings({ seed_schedule_enabled: el.checked });
     else if (el.dataset.act === 'toggle-p2p') await saveSettings({ p2p_enabled: el.checked });
     else if (el.dataset.act === 'toggle-share-now') await saveSettings({ share_now_playing: el.checked });
     else if (el.dataset.act === 'toggle-device-sync') await saveSettings({ device_sync_enabled: el.checked });
@@ -5945,6 +6032,9 @@
       else if (e.target.id === 'cache-dir-input') S.cache.input = e.target.value;
       else if (e.target.id === 'cache-lib-input') S.cache.libInput = e.target.value;
       else if (e.target.id === 'cache-limit-input') S.cache.limitInput = e.target.value;
+      else if (e.target.id === 'seed-limit-input') S.cache.seedLimitInput = e.target.value;
+      else if (e.target.id === 'seed-start-input') S.cache.seedStartInput = e.target.value;
+      else if (e.target.id === 'seed-end-input') S.cache.seedEndInput = e.target.value;
             else if (e.target.id === 'q') {
         S.search.q = e.target.value;
         if (!S.search.q.trim() && S.search.searched) {
@@ -5972,6 +6062,13 @@
         e.preventDefault();
         const inp = e.target;
         saveCacheLimit(inp ? inp.value : (S.cache.limitInput || ''));
+      } else if (e.key === 'Enter' && e.target.id === 'seed-limit-input') {
+        e.preventDefault();
+        const inp = e.target;
+        saveSeedLimit(inp ? inp.value : (S.cache.seedLimitInput || ''));
+      } else if (e.key === 'Enter' && (e.target.id === 'seed-start-input' || e.target.id === 'seed-end-input')) {
+        e.preventDefault();
+        saveSeedSchedule();
       }
     });
     // 曲目右键菜单
