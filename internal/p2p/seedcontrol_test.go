@@ -72,10 +72,14 @@ func TestSetSeedControlAndScheduleState(t *testing.T) {
 	if svc.seedScheduleActive(time.Date(2026, 12, 30, 23, 0, 0, 0, time.Local)) {
 		t.Fatal("seeding off should stop audio serving regardless of schedule")
 	}
-	// 非法时间回落到默认夜间时段。
+	// 非法时间回落到默认全天不限时段。
 	svc.SetSeedControl(-1, true, "bad", "99:99")
 	limit, _, start, end, sm, em = svc.seedControlState()
-	if limit != 0 || start != defaultSeedScheduleStart || end != defaultSeedScheduleEnd || sm != 23*60 || em != 7*60 {
+	if limit != 0 || start != defaultSeedScheduleStart || end != defaultSeedScheduleEnd || sm != 0 || em != 0 {
 		t.Fatalf("fallback state = %d %q %q %d %d", limit, start, end, sm, em)
+	}
+	svc.SetSeeding(true)
+	if !svc.seedScheduleActive(time.Date(2026, 12, 30, 12, 0, 0, 0, time.Local)) {
+		t.Fatal("default 00:00-00:00 schedule should allow all day")
 	}
 }

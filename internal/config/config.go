@@ -114,8 +114,8 @@ func defaults() Settings {
 		Language:          "system",
 		DiscoveryURL:      DefaultDiscoveryURL,
 		ShareNowPlaying:   true,
-		SeedScheduleStart: "23:00",
-		SeedScheduleEnd:   "07:00",
+		SeedScheduleStart: "00:00",
+		SeedScheduleEnd:   "00:00",
 	}
 }
 

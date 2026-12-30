@@ -108,8 +108,8 @@ func TestSeedControlSettingsNormalizeAndSync(t *testing.T) {
 	if got.SeedScheduleStart != "07:05" {
 		t.Fatalf("start = %q, want 07:05", got.SeedScheduleStart)
 	}
-	if got.SeedScheduleEnd != "07:00" {
-		t.Fatalf("invalid end = %q, want default 07:00", got.SeedScheduleEnd)
+	if got.SeedScheduleEnd != "00:00" {
+		t.Fatalf("invalid end = %q, want default 00:00", got.SeedScheduleEnd)
 	}
 	if _, err := st.Update(func(s *Settings) {
 		s.SeedUploadLimitKB = 512

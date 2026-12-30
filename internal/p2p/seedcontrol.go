@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	defaultSeedScheduleStart = "23:00"
-	defaultSeedScheduleEnd   = "07:00"
+	defaultSeedScheduleStart = "00:00"
+	defaultSeedScheduleEnd   = "00:00"
 	seedAudioServeWorkers    = 32
 	audioTouchThrottle       = 30 * time.Second
 )

@@ -671,7 +671,7 @@ window.I18N_DICTS.en = {
   "当前处于做种时段，允许上传": "Inside seeding hours; uploads allowed",
   "当前不在做种时段，已暂停音频上传": "Outside seeding hours; audio uploads paused",
   "保存时段": "Save hours",
-  "上传限速只限制音乐音频做种流量；做种时段外暂停音频上传，目录、歌单与更新包不受影响。跨午夜可填写如 23:00 → 07:00。": "The upload limit applies only to music audio seeding traffic. Outside seeding hours audio uploads are paused; catalogs, playlists and update packages are unaffected. Overnight ranges such as 23:00 → 07:00 are supported.",
+  "默认不开启做种时段（全天做种）；上传限速只限制音乐音频做种流量。开启做种时段后，时段外会暂停音乐音频上传，且不会增加流量积分；目录、歌单与更新包不受影响。跨午夜可填写如 23:00 → 07:00。": "Seeding hours are disabled by default (seeding all day). The upload limit applies only to music audio seeding traffic. When seeding hours are enabled, audio uploads pause outside those hours and no traffic points are earned; catalogs, playlists and update packages are unaffected. Overnight ranges such as 23:00 → 07:00 are supported.",
   "请输入 0–1048576 之间的整数（KB/s，0 或留空表示不限）": "Enter an integer between 0 and 1048576 (KB/s; 0 or empty means unlimited)",
   "做种上传限速已设为 {n} KB/s": "Seeding upload limit set to {n} KB/s",
   "做种上传限速已关闭（不限）": "Seeding upload limit disabled (unlimited)",

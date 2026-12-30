@@ -2043,10 +2043,10 @@
     const schedOn = !!settings.seed_schedule_enabled;
     const startVal = (S.cache.seedStartInput !== null && S.cache.seedStartInput !== undefined)
       ? S.cache.seedStartInput
-      : (settings.seed_schedule_start || '23:00');
+      : (settings.seed_schedule_start || '00:00');
     const endVal = (S.cache.seedEndInput !== null && S.cache.seedEndInput !== undefined)
       ? S.cache.seedEndInput
-      : (settings.seed_schedule_end || '07:00');
+      : (settings.seed_schedule_end || '00:00');
     let stateText = T('当前全天允许做种');
     if (settings.seeding === false) stateText = T('做种已关闭，当前不会向其他节点上传音频');
     else if (schedOn) stateText = st.seed_schedule_active === false ? T('当前不在做种时段，已暂停音频上传') : T('当前处于做种时段，允许上传');
@@ -2067,7 +2067,7 @@
         <button class="btn sm" data-act="seed-save-schedule">${T('保存时段')}</button>` : ''}
         <span class="muted">${esc(stateText)}</span>
       </div>
-      <p class="hint">${T('上传限速只限制音乐音频做种流量；做种时段外暂停音频上传，目录、歌单与更新包不受影响。跨午夜可填写如 23:00 → 07:00。')}</p>
+      <p class="hint">${T('默认不开启做种时段（全天做种）；上传限速只限制音乐音频做种流量。开启做种时段后，时段外会暂停音乐音频上传，且不会增加流量积分；目录、歌单与更新包不受影响。跨午夜可填写如 23:00 → 07:00。')}</p>
     </div>`;
   }
 
