@@ -30,6 +30,12 @@ func TestFingerprintAliasReusesExistingAudio(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if pending := s.UnfingerprintedHashes(); len(pending) != 1 || pending[0] != meta.Hash {
+		t.Fatalf("unfingerprinted hashes=%v want [%s]", pending, meta.Hash)
+	}
+	if s.Suffix(meta.Hash) != "mp3" {
+		t.Fatalf("suffix=%q want mp3", s.Suffix(meta.Hash))
+	}
 	fp := fingerprint.FromPCM(fpPCM())
 	if fp == "" {
 		t.Fatal("fingerprint should not be empty")
@@ -53,5 +59,12 @@ func TestFingerprintAliasReusesExistingAudio(t *testing.T) {
 	}
 	if n := s.FingerprintCount(); n != 1 {
 		t.Fatalf("FingerprintCount counts distinct audio hashes, got %d want 1", n)
+	}
+	groups := s.FingerprintGroups()
+	if len(groups) != 1 || len(groups[0].Tracks) != 2 {
+		t.Fatalf("expected one duplicate group with 2 tracks, got %+v", groups)
+	}
+	if pending := s.UnfingerprintedHashes(); len(pending) != 0 {
+		t.Fatalf("aliases share fingerprint, pending=%v want empty", pending)
 	}
 }

@@ -142,7 +142,11 @@ catalog.json ── SHA-256 = 指针 hash ── chunk 清单 file:<hash> ──
 - 节点页可设置做种上传限速（KB/s）与做种时段（默认关闭，全天做种；开启后支持跨午夜，时段外不增加流量积分）；做种关闭或不在时段内时，`handleLocalAudioFindValue` 直接不响应音频块请求，由对端回退其它节点 / 在线音源；限速通过异步 worker 预约发送时间实现，不阻塞节点事件循环
 - 做种白名单：SQLite 表 `seed_whitelist_playlists(playlist_key, kind, created_at)` 记录白名单歌单；`GET /api/seed-whitelist`、`POST /api/seed-whitelist/toggle` 管理白名单，服务端汇总白名单歌单曲目对应的缓存哈希（可选追加 `Cache.LocalHashes()`）下发给 `P2P.SetSeedWhitelist`；音频块读取入口按白名单校验，目录发布按允许哈希过滤曲目
 - P2P 增量发布：`PublishNow` 复用 `publishedParts` 中未超过 75 分钟的音频分段索引，只对新增或变更的音频分段做读盘与分块清单发布；白名单过滤后未允许的分段不再提供访问
-- 音频指纹：`internal/fingerprint` 调用外部 ffmpeg 解码前 24 秒为 8kHz 单声道 PCM，计算 64 帧对数 RMS 归一化指纹（`e1` + hex），相似判断允许 ±2 帧偏移且相关系数 ≥ 0.90；准备阶段下载完成后若本机已有指纹且命中，缓存通过 `AddAlias` 登记同曲别名复用已有分段；未安装 ffmpeg 静默跳过；今日贡献统计另记录 `today_peer_ids` 以得出今日服务节点数
+- 音频指纹：`internal/fingerprint` 调用外部 ffmpeg 解码前 24 秒为 8kHz 单声道 PCM，计算 64 帧对数 RMS 归一化指纹（`e1` + hex），相似判断允许 ±2 帧偏移且相关系数 ≥ 0.90；准备阶段下载完成后若本机已有指纹且命中，缓存通过 `AddAlias` 登记同曲别名复用已有分段；未安装 ffmpeg 静默跳过；今日贡献统计另记录 `today_peer_ids` 以得出今日服务节点数。节点页可见性：`cache.FingerprintGroups()` 按指纹分组给出同曲不同源条目，`cache.UnfingerprintedHashes()` 列出待补算；`GET /api/fingerprint` 返回可用性、已生成数与分组，`POST /api/fingerprint/scan` 启动后台低优先级逐首补算，状态通过 `fingerprintScanState` 汇报
+- P2P 续传与选源：`internal/p2p/partial.go` 以块内容 SHA-256 将已校验分块原子写入 `<dir>/partial/<hash[:2]>/<hash>`，下载前优先命中并校验复用，整曲成功后清理、启动时清理 7 天前文件；`peerPerf` 记录每个节点的 RTT、成功/失败次数与最近成功时间，`peerScore` 在原有 LAN/online 排序基础上优先更快更稳节点；无在线节点时 `FindProviders` / `FindCrossSourceProviders` 直接返回空，避免空等发现索引
+- 宿主稳定性：`internal/hostcore/launch.go` 启动等待上限 35 秒并 100ms 轮询，侧车进程提前退出时立即返回并附 `launch.log` 尾部，指定端口连续失败后追加一次随机端口尝试；`LastHostError()` 由健康诊断展示并在成功启动/探测后清空
+- 播放增强：前端 `localStorage` 保存 `musicnet.playerState.v1`（播放队列/当前曲目）与 `musicnet.positions.v1`（逐曲续播进度）；自动切歌不继承旧进度，支持 3/5 秒淡入淡出、剩余 16 秒内预热下一首、`DynamicsCompressorNode` 响度均衡、迷你/桌面歌词模式（桌面桥 `DesktopBridge.SetMiniMode` 切换置顶紧凑窗口）以及 `navigator.mediaSession` 媒体键控制
+- 内存回收：`internal/server/runtime.go` 的 `maybeTrimMemory()` 在 RSS ≥ 1500MB 且距上次回收 ≥ 5 分钟时调用 `debug.FreeOSMemory()`；`POST /api/runtime/trim` 提供手动触发，运行状态卡片和健康诊断展示对应信息
 - 设备同步补全：`library.SyncState` 新增 `history`（每曲取较新 `played_at`，最多 500 条），`library.ClearHistory` 写入 `history/all` 墓碑并随同步传播；`Settings.UIStyle` 同步界面主题，前端切换主题时写回 `PUT /api/settings` 并在启动 / 轮询时跟随服务端设置
 - 缓存达到容量上限时按 LRU 自动淘汰非保护音频（同一哈希的别名作为一组整体删除）；收藏歌曲、收藏 / 我的歌单曲目、最近 50 条播放历史通过 `Library.ProtectedTrackKeys` 注入保护集合，正在播放的音频另由 `PinHash` 保护
 - 每 25 分钟全量重发一次内容以续期 TTL（块键内容寻址不变，本地 store 只覆盖不重复占内存）

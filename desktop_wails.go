@@ -32,6 +32,8 @@ type DesktopBridge struct {
 	mu        sync.RWMutex
 	ctx       context.Context
 	localBase string
+	prevW     int
+	prevH     int
 }
 
 func (b *DesktopBridge) setContext(ctx context.Context) {
@@ -56,6 +58,38 @@ func (b *DesktopBridge) LocalStreamBase() string {
 // SetWindowCornerRadius 让原生窗口外沿跟随界面风格使用圆角（玻璃风格用系统原生圆角，经典深色为直角）。
 func (b *DesktopBridge) SetWindowCornerRadius(radius int) {
 	setWindowCornerRadius(radius)
+}
+
+// SetMiniMode 在桌面端切换「迷你 / 桌面歌词」模式：缩成置顶小窗只显示底栏播放器与当前歌词，
+// 关闭时恢复原来的窗口尺寸与最小尺寸限制。
+func (b *DesktopBridge) SetMiniMode(on bool) {
+	ctx := b.context()
+	if ctx == nil {
+		return
+	}
+	if on {
+		w, h := wailsruntime.WindowGetSize(ctx)
+		if w > 700 && h > 320 {
+			b.mu.Lock()
+			b.prevW, b.prevH = w, h
+			b.mu.Unlock()
+		}
+		wailsruntime.WindowSetMaxSize(ctx, 0, 0)
+		wailsruntime.WindowSetMinSize(ctx, 360, 150)
+		wailsruntime.WindowSetSize(ctx, 560, 208)
+		wailsruntime.WindowSetAlwaysOnTop(ctx, true)
+		return
+	}
+	wailsruntime.WindowSetAlwaysOnTop(ctx, false)
+	wailsruntime.WindowSetMinSize(ctx, 1000, 640)
+	b.mu.RLock()
+	w, h := b.prevW, b.prevH
+	b.mu.RUnlock()
+	if w > 0 && h > 0 {
+		wailsruntime.WindowSetSize(ctx, w, h)
+	} else {
+		wailsruntime.WindowSetSize(ctx, 1240, 800)
+	}
 }
 
 // ChooseFolder 弹出系统文件夹选择框，返回用户选择的目录（取消时返回空字符串）。

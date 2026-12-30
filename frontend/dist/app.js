@@ -113,6 +113,13 @@
     failStreak: 0, // 连续播放失败次数（自动跳过用，成功开始播放后清零）
     playMode: 'repeat', // repeat 列表循环 | single 单曲循环 | shuffle 列表随机 | order 顺序播放
     showLyric: false, // 底栏歌词开关：开启后在底栏直接显示当前歌词行
+    normEnabled: false, // 响度均衡（Web Audio 压缩器）
+    fadeSec: 0, // 淡入淡出衔接秒数：0 关闭 / 3 / 5
+    miniMode: false, // 迷你 / 桌面歌词模式（桌面端置顶小窗）
+    positions: {}, // 每首曲目的续播进度（秒）
+    pendingSeek: null, // { key, pos, applied } 准备完成后恢复播放位置
+    prefetchKey: '', // 已提前预热的下一首曲目 key
+    fp: null, // /api/fingerprint：音频指纹与重复歌曲
     eqPreset: 'off', // 音效模式：off/pop/rock/classical/jazz/bass/vocal/electronic/soft
     np: { open: false, tab: 'lyric' }, // 单曲播放界面（唱片 + 歌词 / 评论）
     lyric: { key: null, loading: false, error: '', lines: [], idx: -1, lockedUntil: 0 },
@@ -148,6 +155,35 @@
     };
     if (immediate) send();
     else nowReportTimer = setTimeout(send, 250);
+    // 系统媒体键 / Windows SMTC：标题、封面与播放控制同步到系统媒体面板。
+    if ('mediaSession' in navigator) {
+      try {
+        if (track && track.name && typeof MediaMetadata !== 'undefined') {
+          const art = track.cover ? [{ src: String(track.cover), sizes: '512x512', type: 'image/jpeg' }] : [];
+          navigator.mediaSession.metadata = new MediaMetadata({
+            title: String(track.name || ''),
+            artist: String(track.artist || ''),
+            album: String(track.album || ''),
+            artwork: art,
+          });
+        } else {
+          navigator.mediaSession.metadata = null;
+        }
+        navigator.mediaSession.playbackState = S.playing ? 'playing' : 'paused';
+      } catch (_) { /* ignore */ }
+    }
+  }
+
+  function setupMediaSession() {
+    if (!('mediaSession' in navigator)) return;
+    const set = (action, fn) => { try { navigator.mediaSession.setActionHandler(action, fn); } catch (_) { /* ignore */ } };
+    set('play', () => { if (!S.prep.active && S.current && S.current.hash) audio.play().catch(() => {}); else if (S.queue.length) playTrack(S.queue[Math.max(0, S.queueIndex)], S.queue); });
+    set('pause', () => audio.pause());
+    set('previoustrack', () => prevTrack());
+    set('nexttrack', () => nextTrack());
+    set('seekbackward', (d) => { try { audio.currentTime = Math.max(0, audio.currentTime - ((d && d.seekOffset) || 10)); } catch (_) { /* ignore */ } });
+    set('seekforward', (d) => { try { audio.currentTime = Math.min(audio.duration || 1e9, audio.currentTime + ((d && d.seekOffset) || 10)); } catch (_) { /* ignore */ } });
+    set('seekto', (d) => { if (d && d.seekTime != null) { try { audio.currentTime = d.seekTime; } catch (_) { /* ignore */ } } });
   }
   const commentCache = new Map(); // key -> CommentsResult
 
@@ -618,7 +654,7 @@
     const onerr = bk
       ? `if(this.dataset.fallback){this.src=this.dataset.fallback;this.removeAttribute('data-fallback')}else{this.remove()}`
       : `this.remove()`;
-    return `<div class="cover-wrap"><div class="cover-ph">${fallback}</div>${url ? `<img src="${esc(url)}" referrerpolicy="no-referrer" loading="lazy"${bk} onerror="${onerr}">` : ''}</div>`;
+    return `<div class="cover-wrap"><div class="cover-ph">${fallback}</div>${url ? `<img src="${esc(url)}" referrerpolicy="no-referrer" loading="lazy" decoding="async"${bk} onerror="${onerr}">` : ''}</div>`;
   }
 
   function heatMatchKey(name, artist) {
@@ -1212,7 +1248,7 @@
 
   function feedArtistBtn(name, avatar) {
     const av = avatar
-      ? `<img class="feed-avatar" src="${esc(avatar)}" alt="" referrerpolicy="no-referrer" loading="lazy" onerror="this.style.visibility='hidden'">`
+      ? `<img class="feed-avatar" src="${esc(avatar)}" alt="" referrerpolicy="no-referrer" loading="lazy" decoding="async" onerror="this.style.visibility='hidden'">`
       : `<span class="feed-avatar ph">♪</span>`;
     return `<button type="button" class="feed-artist" data-act="feed-artist" data-artist="${esc(name)}" title="${esc(T('作者动态'))}">${av}<span>${esc(name)}</span></button>`;
   }
@@ -1324,7 +1360,7 @@
 
   function feedReleaseItemHtml(r) {
     const cover = r.cover
-      ? `<span class="feed-release-cover"><img src="${esc(r.cover)}" alt="" referrerpolicy="no-referrer" loading="lazy" onerror="this.remove()"></span>`
+      ? `<span class="feed-release-cover"><img src="${esc(r.cover)}" alt="" referrerpolicy="no-referrer" loading="lazy" decoding="async" onerror="this.remove()"></span>`
       : `<span class="feed-release-cover ph">♪</span>`;
     const sub = [r.date, r.tracks ? T('{n} 首', { n: r.tracks }) : ''].filter(Boolean).join(' · ');
     return `<div class="feed-item feed-release-item" data-feed-key="${esc(feedReleaseKey(r))}">
@@ -2001,6 +2037,7 @@
       <div class="card-row"><span>${T('更新包占用')}</span><span>${fmtBytes(Number(storage.updates_bytes) || 0)} · ${T('{n} 个文件', { n: Number(storage.updates_files) || 0 })}</span></div>
       <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn" data-act="runtime-refresh">${T('刷新状态')}</button>
+        <button class="btn" data-act="runtime-trim">${T('释放内存')}</button>
         <button class="btn" data-act="runtime-copy">${T('复制诊断信息')}</button>
         <button class="btn" data-act="runtime-export">${T('导出诊断信息')}</button>
       </div>
@@ -2095,6 +2132,37 @@
     </div>`;
   }
 
+  function fingerprintCardHtml() {
+    const fp = S.fp;
+    if (!fp) return `<section class="card"><h3>${T('重复歌曲 / 同曲不同源')}</h3><div class="empty">${T('正在读取音频指纹状态…')}</div></section>`;
+    const scan = fp.scan || {};
+    const groups = fp.groups || [];
+    const pct = scan.total > 0 ? Math.round((scan.done / scan.total) * 100) : 0;
+    let body;
+    if (!fp.available) {
+      body = `<div class="empty">${T('未检测到 ffmpeg：安装并加入 PATH 后重启软件，即可自动识别跨音源同一录音并合并为别名，避免重复占用缓存空间。')}</div>`;
+    } else if (!groups.length) {
+      body = `<div class="empty">${T('暂未发现同一录音对应多个来源的条目。')}</div>`;
+    } else {
+      body = `<div class="fp-groups">${groups.map((g) => `<div class="fp-group">
+        <div class="fp-group-head">${esc((g.tracks[0] && g.tracks[0].title) || T('未命名'))} · ${esc((g.tracks[0] && g.tracks[0].artist) || '')}</div>
+        ${(g.tracks || []).map((t) => `<div class="fp-track"><span class="fp-key">${esc(t.key)}</span><span class="muted">${esc(t.quality || '')}${t.source ? ' · ' + esc(t.source) : ''}</span><span class="kv-mono">${esc((t.hash || '').slice(0, 10))}</span></div>`).join('')}
+      </div>`).join('')}</div>`;
+    }
+    const scanText = scan.running
+      ? T('后台补算中 {done}/{total}（{pct}%）', { done: scan.done || 0, total: scan.total || 0, pct })
+      : (fp.available ? `<button class="btn sm" data-act="fingerprint-scan">${T('后台补算指纹')}</button>` : '');
+    return `<section class="card fp-card">
+      <div class="health-head">
+        <h3>${T('重复歌曲 / 同曲不同源')}</h3>
+        ${scanText}
+      </div>
+      <div class="card-row"><span>${T('音频指纹')}</span><span>${fp.available ? T('已生成 {n} 个（同曲别名不重复占空间）', { n: Number(fp.fingerprint_count) || 0 }) : T('未启用')}</span></div>
+      ${body}
+      <p class="hint">${T('开启后，从其他节点取回的同一录音会通过指纹识别并复用本机已有音频，只登记为同曲别名；后台补算只读取本地缓存，不占用播放带宽。')}</p>
+    </section>`;
+  }
+
   function healthCardHtml() {
     const h = S.health;
     if (!h) return `<section class="card health-card"><h3>${T('健康诊断')}</h3><div class="empty">${T('正在检查节点状态…')}</div></section>`;
@@ -2131,6 +2199,7 @@
           ${runtimeCardHtml()}
           ${deviceSyncCardHtml()}
           ${cacheCardHtml()}
+          ${fingerprintCardHtml()}
           ${healthCardHtml()}
         </div>`;
     }
@@ -2182,6 +2251,7 @@
             <p class="hint">${T('把这张卡发给另一台装有 MusicNet 的电脑，对方在下方「添加节点」粘贴即可连接；同一局域网内的设备还会通过 mDNS 自动互相发现。')}</p>
           </section>
         </div>
+        ${fingerprintCardHtml()}
         ${healthCardHtml()}
         ${runtimeCardHtml()}
         ${deviceSyncCardHtml()}
@@ -2840,7 +2910,7 @@
     updateNowPlaying();
     updateBarLyric();
     updateEqUi();
-    if (S.showLyric && !isRadio) ensureBarLyric();
+    if ((S.showLyric || S.miniMode) && !isRadio) ensureBarLyric();
     reportNowPlaying();
   }
 
@@ -3091,11 +3161,149 @@
     else radioFail(station, '电台直播源暂时无法连接，请切换其他电台或稍后重试');
   }
 
+  // ---------- 播放状态持久化 / 续播 / 淡入淡出 / 下一首预热 ----------
+  const PLAYER_STATE_KEY = 'musicnet.playerState.v1';
+  const POSITIONS_KEY = 'musicnet.positions.v1';
+  let baseVolume = 0.8;
+  let fadeFactor = 1;
+  let fadeTimer = 0;
+  let crossfadeArmed = false;
+  let lastPosSaveAt = 0;
+  let lastStateSaveAt = 0;
+
+  function loadPositions() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(POSITIONS_KEY) || '{}');
+      if (raw && typeof raw === 'object') {
+        const out = {};
+        Object.keys(raw).slice(-300).forEach((k) => { const v = Number(raw[k]); if (v > 3 && isFinite(v)) out[k] = v; });
+        S.positions = out;
+      }
+    } catch (_) { S.positions = {}; }
+  }
+
+  function persistPositions() {
+    try { localStorage.setItem(POSITIONS_KEY, JSON.stringify(S.positions || {})); } catch (_) { /* ignore */ }
+    lastPosSaveAt = Date.now();
+  }
+
+  function rememberCurrentPosition(force = false) {
+    const cur = S.current;
+    if (!cur || !cur.track || cur.kind === 'radio' || !cur.hash || S.prep.active) return;
+    const t = Number(audio.currentTime) || 0;
+    const dur = Number(audio.duration) || Number(cur.track.duration) || 0;
+    if (t > 3 && (!dur || t < dur - 4)) S.positions[cur.track.key] = Math.round(t);
+    else if (dur && t >= dur - 4) delete S.positions[cur.track.key];
+    if (force || Date.now() - lastPosSaveAt > 2000) persistPositions();
+  }
+
+  function savePlayerState() {
+    try {
+      const queue = (S.queue || []).slice(0, 300);
+      const cur = S.current && S.current.track ? S.current.track : null;
+      localStorage.setItem(PLAYER_STATE_KEY, JSON.stringify({
+        queue, queueIndex: S.queueIndex, current: cur,
+        savedAt: Date.now(),
+      }));
+      lastStateSaveAt = Date.now();
+    } catch (_) { /* ignore */ }
+  }
+
+  function restorePlayerState() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(PLAYER_STATE_KEY) || 'null');
+      if (!raw || !Array.isArray(raw.queue)) return;
+      const queue = raw.queue.filter((t) => t && t.key);
+      if (!queue.length) return;
+      S.queue = queue;
+      S.queueIndex = Math.max(0, Math.min(queue.length - 1, Number(raw.queueIndex) || 0));
+      const cur = raw.current && queue.find((t) => t.key === raw.current.key) ? raw.current : queue[S.queueIndex];
+      if (cur) {
+        S.current = { track: cur, hash: '', ext: '', origin: '', peer: '', peerName: '', stream: false, streamGen: 0 };
+        S.prep = { active: false, phase: '', progress: 0, note: T('已恢复上次播放队列，点击播放继续'), error: '' };
+      }
+    } catch (_) { /* ignore */ }
+  }
+
+  function applyPendingSeek() {
+    const ps = S.pendingSeek;
+    const cur = S.current;
+    if (!ps || ps.applied || !cur || !cur.track || cur.track.key !== ps.key) return;
+    if (!audio.src || audio.readyState < 1) return;
+    const dur = Number(audio.duration) || 0;
+    if (dur > 0 && dur <= ps.pos + 4) { S.pendingSeek = null; delete S.positions[ps.key]; persistPositions(); return; }
+    if (dur > 0 && ps.pos < dur - 2) {
+      try {
+        audio.currentTime = ps.pos;
+        ps.applied = true;
+        toast(T('已从上次播放位置继续（{time}）', { time: fmtTime(ps.pos) }));
+      } catch (_) { /* ignore */ }
+    }
+  }
+
+  function applyFadeVolume() {
+    const v = Math.max(0, Math.min(1, baseVolume * fadeFactor));
+    try { audio.volume = v; } catch (_) { /* ignore */ }
+  }
+
+  function fadeTo(target, ms, done) {
+    if (fadeTimer) clearInterval(fadeTimer);
+    const from = fadeFactor;
+    const t0 = Date.now();
+    const dur = Math.max(60, ms || 200);
+    fadeTimer = setInterval(() => {
+      const p = Math.min(1, (Date.now() - t0) / dur);
+      fadeFactor = from + (target - from) * p;
+      applyFadeVolume();
+      if (p >= 1) {
+        clearInterval(fadeTimer); fadeTimer = 0;
+        if (typeof done === 'function') done();
+      }
+    }, 40);
+  }
+
+  function nextQueueTrack() {
+    const n = S.queue.length;
+    if (!n) return null;
+    const mode = S.playMode || 'repeat';
+    if (mode === 'single') return null;
+    if (mode === 'order') return S.queueIndex + 1 < n ? S.queue[S.queueIndex + 1] : null;
+    if (mode === 'shuffle') return S.queue[shuffleIndex()];
+    return S.queue[(S.queueIndex + 1) % n];
+  }
+
+  function prefetchNextTrack() {
+    const next = nextQueueTrack();
+    if (!next || !next.key) return;
+    if (S.current && S.current.track && next.key === S.current.track.key) return;
+    if (S.prefetchKey === next.key) return;
+    S.prefetchKey = next.key;
+    api('POST', '/api/prepare', { key: next.key }).catch(() => {
+      if (S.prefetchKey === next.key) S.prefetchKey = '';
+    });
+  }
+
+  function startCrossfade() {
+    if (crossfadeArmed || !S.fadeSec) return;
+    crossfadeArmed = true;
+    const sec = Number(S.fadeSec) || 0;
+    fadeTo(0, sec * 1000, () => {
+      crossfadeArmed = false;
+      fadeFactor = 0.15;
+      applyFadeVolume();
+      nextTrack(true);
+    });
+  }
+
   async function playTrack(track, queue, opts) {
     if (!track) return;
     opts = opts || {};
+    rememberCurrentPosition(true);
     // 由「无法播放自动跳过」触发的下一首要保留连续失败计数，避免整张歌单都不可用时无限循环。
     if (!opts.keepFailStreak) S.failStreak = 0;
+    if (fadeTimer) { clearInterval(fadeTimer); fadeTimer = 0; }
+    crossfadeArmed = false;
+    if (!opts.keepFade) { fadeFactor = 1; applyFadeVolume(); }
     stopRadioLink();
     S.radio.buffering = false;
     S.radio.currentId = null;
@@ -3106,9 +3314,12 @@
       S.queue = [track];
       S.queueIndex = 0;
     }
+    const resumePos = (!opts.autoNext && !opts.keepFailStreak) ? (Number(S.positions[track.key]) || 0) : 0;
+    S.pendingSeek = resumePos > 3 ? { key: track.key, pos: resumePos, applied: false } : null;
     S.current = { track, hash: '', ext: '', origin: '', peer: '', peerName: '', stream: false, streamGen: 0 };
     S.prep = { active: true, phase: 'queued', progress: 0, note: '', error: '' };
     S.playing = false;
+    savePlayerState();
     audio.pause();
     audio.removeAttribute('src');
     audio.load();
@@ -3232,7 +3443,7 @@
     const mode = S.playMode || 'repeat';
     // 单曲循环：播完自动从头重播，不重新准备音频；因无法播放而跳过时按列表循环处理。
     const effectiveMode = (opts.forceAdvance && mode === 'single') ? 'repeat' : mode;
-    const nextOpts = { keepFailStreak: !!opts.keepFailStreak };
+    const nextOpts = { keepFailStreak: !!opts.keepFailStreak, autoNext: true, keepFade: fadeFactor < 1 };
     if (auto && effectiveMode === 'single') {
       if (S.current && S.current.hash && !S.prep.active) {
         try { audio.currentTime = 0; } catch (_) { /* ignore */ }
@@ -3248,7 +3459,7 @@
     if (effectiveMode === 'order') {
       // 顺序播放：依次往下，到末尾自动停止；手动点下一首在末尾不动作
       for (let i = S.queueIndex + 1; i < n; i++) {
-        if (S.queue[i]) { S.queueIndex = i; playTrack(S.queue[i], S.queue, nextOpts); return true; }
+        if (S.queue[i]) { S.queueIndex = i; playTrack(S.queue[i], S.queue, { ...nextOpts, autoNext: true }); return true; }
       }
       if (auto) { S.playing = false; updatePlayerProgress(); refreshPlayingRows(); }
       return false;
@@ -3256,7 +3467,7 @@
     // repeat（列表循环）以及 single 模式下手动点下一首：环绕到下一首
     for (let k = 1; k <= n; k++) {
       const i = (S.queueIndex + k) % n;
-      if (S.queue[i]) { S.queueIndex = i; playTrack(S.queue[i], S.queue, nextOpts); return true; }
+      if (S.queue[i]) { S.queueIndex = i; playTrack(S.queue[i], S.queue, { ...nextOpts, autoNext: true }); return true; }
     }
     return false;
   }
@@ -3272,18 +3483,18 @@
     const mode = S.playMode || 'repeat';
     if (mode === 'shuffle') {
       const i = shuffleIndex();
-      if (S.queue[i]) { S.queueIndex = i; playTrack(S.queue[i], S.queue); }
+      if (S.queue[i]) { S.queueIndex = i; playTrack(S.queue[i], S.queue, { autoNext: true, keepFade: fadeFactor < 1 }); }
       return;
     }
     if (mode === 'order') {
       for (let i = S.queueIndex - 1; i >= 0; i--) {
-        if (S.queue[i]) { S.queueIndex = i; playTrack(S.queue[i], S.queue); return; }
+        if (S.queue[i]) { S.queueIndex = i; playTrack(S.queue[i], S.queue, { autoNext: true, keepFade: fadeFactor < 1 }); return; }
       }
       return;
     }
     for (let k = 1; k <= n; k++) {
       const i = (S.queueIndex - k + n) % n;
-      if (S.queue[i]) { S.queueIndex = i; playTrack(S.queue[i], S.queue); return; }
+      if (S.queue[i]) { S.queueIndex = i; playTrack(S.queue[i], S.queue, { autoNext: true, keepFade: fadeFactor < 1 }); return; }
     }
   }
 
@@ -3322,10 +3533,32 @@
     if (S.showLyric) ensureBarLyric();
   }
 
+  function setMiniMode(on, persist = true) {
+    S.miniMode = !!on;
+    document.body.classList.toggle('mini-mode', S.miniMode);
+    const btn = $('#p-mini');
+    if (btn) {
+      btn.classList.toggle('on', S.miniMode);
+      btn.title = S.miniMode ? T('退出迷你 / 桌面歌词模式') : T('迷你 / 桌面歌词模式');
+    }
+    if (persist) {
+      try { localStorage.setItem('musicnet.miniMode', S.miniMode ? '1' : '0'); } catch (_) { /* ignore */ }
+    }
+    try {
+      const bridge = window.go && window.go.main && window.go.main.DesktopBridge;
+      if (bridge && typeof bridge.SetMiniMode === 'function') {
+        const p = bridge.SetMiniMode(S.miniMode);
+        if (p && p.catch) p.catch(() => {});
+      }
+    } catch (_) { /* 浏览器模式只切换界面布局 */ }
+    if (S.miniMode) ensureBarLyric();
+    updateBarLyric();
+  }
+
   // 开关打开时确保当前曲目歌词已开始加载（命中缓存则立即显示）
   function ensureBarLyric() {
     const cur = S.current, tr = cur && cur.track;
-    if (!S.showLyric || !tr || cur.kind === 'radio') return;
+    if (!(S.showLyric || S.miniMode) || !tr || cur.kind === 'radio') return;
     const ly = S.lyric;
     if (ly && ly.key === tr.key && (ly.loading || ly.lines.length || ly.error)) return;
     loadLyric(tr.key);
@@ -3347,7 +3580,7 @@
       if (el.textContent) el.textContent = '';
       el.title = '';
     };
-    if (!S.showLyric || !tr || cur.kind === 'radio') { hide(); return; }
+    if (!(S.showLyric || S.miniMode) || !tr || cur.kind === 'radio') { hide(); return; }
     const ly = S.lyric;
     if (!ly || ly.key !== tr.key) { hide(); return; }
     if (ly.loading) {
@@ -3369,7 +3602,76 @@
 
   // ---------- 音效模式：Web Audio 10 段均衡器 ----------
 
-  let eqCtx = null, eqSource = null, eqPreamp = null, eqFilters = [];
+  let eqCtx = null, eqSource = null, eqPreamp = null, eqFilters = [], eqComp = null;
+
+  function applyNormGraph() {
+    if (!eqComp) return;
+    const now = eqCtx ? eqCtx.currentTime : 0;
+    const on = !!S.normEnabled;
+    const conf = on
+      ? { threshold: -24, knee: 18, ratio: 3.5, attack: 0.008, release: 0.24 }
+      : { threshold: 0, knee: 0, ratio: 1, attack: 0.003, release: 0.25 };
+    Object.keys(conf).forEach((k) => {
+      try { eqComp[k].setTargetAtTime(conf[k], now, 0.03); } catch (_) { try { eqComp[k].value = conf[k]; } catch (_e) { /* ignore */ } }
+    });
+    if (eqPreamp) {
+      const target = on ? 0.96 : (normalizedEqPreset(S.eqPreset) === 'off' ? 1 : 0.88);
+      try { eqPreamp.gain.setTargetAtTime(target, now, 0.03); } catch (_) { eqPreamp.gain.value = target; }
+    }
+  }
+
+  function setNorm(on, persist = true, quiet = false) {
+    S.normEnabled = !!on;
+    if (S.normEnabled) {
+      const ctx = ensureEqGraph();
+      if (!ctx) {
+        S.normEnabled = false;
+        if (!quiet) toast(T('当前环境不支持响度均衡'));
+      } else {
+        applyNormGraph();
+      }
+    } else if (eqComp) {
+      applyNormGraph();
+    }
+    if (persist) {
+      try { localStorage.setItem('musicnet.normEnabled', S.normEnabled ? '1' : '0'); } catch (_) { /* ignore */ }
+    }
+    updateEqUi();
+    if (!quiet) toast(S.normEnabled ? T('响度均衡已开启') : T('响度均衡已关闭'));
+  }
+
+  function setFadeSec(sec, persist = true, quiet = false) {
+    const v = [0, 3, 5].includes(Number(sec)) ? Number(sec) : 0;
+    S.fadeSec = v;
+    if (persist) {
+      try { localStorage.setItem('musicnet.fadeSec', String(v)); } catch (_) { /* ignore */ }
+    }
+    updateEqUi();
+    if (!quiet) toast(v ? T('淡入淡出衔接：{n} 秒', { n: v }) : T('淡入淡出衔接已关闭'));
+  }
+
+  function cycleFadeSec() {
+    const order = [0, 3, 5];
+    const next = order[(order.indexOf(Number(S.fadeSec) || 0) + 1) % order.length];
+    setFadeSec(next);
+  }
+
+  function playExtrasHtml(card) {
+    const fadeLabel = Number(S.fadeSec) ? T('{n} 秒', { n: S.fadeSec }) : T('关闭');
+    const rows = [
+      ['norm', T('响度均衡'), S.normEnabled ? T('已开启') : T('关闭'), !!S.normEnabled],
+      ['fade', T('淡入淡出衔接'), fadeLabel, !!Number(S.fadeSec)],
+    ];
+    if (card) {
+      return `<div class="np-extras">${rows.map(([id, name, val, on]) => `<button type="button" class="eq-card eq-extra${on ? ' on' : ''}" data-play-opt="${id}" aria-pressed="${on}">
+        <span class="eq-card-head"><span>${esc(name)}</span><span class="eq-extra-val">${esc(val)}</span></span>
+        ${on ? `<span class="eq-card-check">${ICON.check}</span>` : ''}
+      </button>`).join('')}</div>`;
+    }
+    return `<div class="eq-menu-group-title">${T('播放增强')}</div>` + rows.map(([id, name, val, on]) => `<button type="button" class="eq-opt eq-extra${on ? ' on' : ''}" role="option" aria-selected="${on}" data-play-opt="${id}">
+      <span class="eq-opt-name">${esc(name)}</span><span class="eq-extra-val">${esc(val)}</span>${on ? `<span class="eq-check">${ICON.check}</span>` : ''}
+    </button>`).join('');
+  }
 
   function ensureEqGraph() {
     if (eqCtx) {
@@ -3394,13 +3696,21 @@
       eqSource.connect(eqPreamp);
       let prev = eqPreamp;
       eqFilters.forEach((f) => { prev.connect(f); prev = f; });
-      prev.connect(eqCtx.destination);
+      eqComp = eqCtx.createDynamicsCompressor();
+      eqComp.threshold.value = 0;
+      eqComp.knee.value = 0;
+      eqComp.ratio.value = 1;
+      eqComp.attack.value = 0.003;
+      eqComp.release.value = 0.25;
+      prev.connect(eqComp);
+      eqComp.connect(eqCtx.destination);
+      applyNormGraph();
       resumeEqAudio();
       return eqCtx;
     } catch (_) {
       try { if (eqSource) eqSource.disconnect(); } catch (_e) { /* ignore */ }
       try { if (eqCtx && eqCtx.close) eqCtx.close(); } catch (_e) { /* ignore */ }
-      eqCtx = null; eqSource = null; eqPreamp = null; eqFilters = [];
+      eqCtx = null; eqSource = null; eqPreamp = null; eqFilters = []; eqComp = null;
       return null;
     }
   }
@@ -3430,9 +3740,10 @@
           try { f.gain.setTargetAtTime(g, now, 0.025); } catch (_) { f.gain.value = g; }
         });
         if (eqPreamp) {
-          const pre = preset === 'off' ? 1 : 0.88;
+          const pre = preset === 'off' ? (S.normEnabled ? 0.96 : 1) : 0.88;
           try { eqPreamp.gain.setTargetAtTime(pre, now, 0.025); } catch (_) { eqPreamp.gain.value = pre; }
         }
+        applyNormGraph();
       }
     }
     S.eqPreset = preset;
@@ -3462,14 +3773,14 @@
       return `<button type="button" class="eq-opt${on ? ' on' : ''}" role="option" aria-selected="${on}" data-eq-preset="${esc(id)}">
         <span class="eq-opt-name">${esc(T(def.label))}</span>${on ? `<span class="eq-check">${ICON.check}</span>` : ''}
       </button>`;
-    }).join('');
+    }).join('') + playExtrasHtml(false);
   }
 
   function renderNapEq() {
     const box = $('#np-eq');
     if (!box) return;
     const cur = normalizedEqPreset(S.eqPreset);
-    box.innerHTML = EQ_PRESET_ORDER.map((id) => {
+    box.innerHTML = playExtrasHtml(true) + EQ_PRESET_ORDER.map((id) => {
       const def = EQ_PRESETS[id];
       const on = id === cur;
       return `<button type="button" class="eq-card${on ? ' on' : ''}" data-eq-preset="${esc(id)}" aria-pressed="${on}">
@@ -3809,7 +4120,7 @@
     const av = c.avatar ? String(c.avatar).replace(/^http:\/\//, 'https://') : '';
     const initial = esc((c.user || '?').slice(0, 1));
     return `<div class="cm-item">
-      <div class="cm-avatar"><span>${initial}</span>${av ? `<img src="${esc(av)}" referrerpolicy="no-referrer" loading="lazy" onerror="this.remove()">` : ''}</div>
+      <div class="cm-avatar"><span>${initial}</span>${av ? `<img src="${esc(av)}" referrerpolicy="no-referrer" loading="lazy" decoding="async" onerror="this.remove()">` : ''}</div>
       <div class="cm-main">
         <div class="cm-top"><span class="cm-user">${esc(c.user)}</span>${c.hot ? `<span class="cm-hot">${T('热评')}</span>` : ''}${c.likes ? `<span class="cm-like">${esc(T('{n} 赞', { n: fmtCount(c.likes) }))}</span>` : ''}</div>
         <div class="cm-text">${c.replied_to ? `<span class="cm-reply">${T('回复 {user}：', { user: esc(c.replied_to) })}</span>` : ''}${esc(c.content)}</div>
@@ -4838,7 +5149,7 @@
       } else {
         content = `<div class="modal-empty">${T('暂未找到这位歌手的公开主页')}</div>`;
       }
-      const avatar = m.avatar ? `<img class="artist-home-avatar" src="${esc(m.avatar)}" alt="" referrerpolicy="no-referrer" loading="lazy" onerror="this.remove()">` : '';
+      const avatar = m.avatar ? `<img class="artist-home-avatar" src="${esc(m.avatar)}" alt="" referrerpolicy="no-referrer" loading="lazy" decoding="async" onerror="this.remove()">` : '';
       body = `<div class="artist-home-head">${avatar}<div class="artist-home-meta"><div class="artist-home-name">${esc(m.artist || m.name || '')}</div><div class="artist-home-tip">${T('会在系统浏览器中打开。手动绑定的主页保存在本机。')}</div></div></div>
         ${content}
         ${m.loading ? '' : `<div class="field artist-bind-field"><label>${T('绑定歌手主页（博客 / 微博 / B站 / 官网等）')}</label><div class="row"><input id="artist-bind-input" maxlength="600" placeholder="https://..." value="${esc(m.bindUrl || '')}" autocomplete="off"><button class="btn primary" data-act="artist-bind-confirm">${T('绑定')}</button></div></div>`}`;
@@ -4847,7 +5158,7 @@
       const news = m.news || [];
       const releases = m.releases || [];
       const updated = m.updated_at ? T(' · 更新于 {time}', { time: fmtWhen(m.updated_at * 1000) }) : '';
-      const avatar = m.avatar ? `<img class="artist-home-avatar" src="${esc(m.avatar)}" alt="" referrerpolicy="no-referrer" loading="lazy" onerror="this.remove()">` : '';
+      const avatar = m.avatar ? `<img class="artist-home-avatar" src="${esc(m.avatar)}" alt="" referrerpolicy="no-referrer" loading="lazy" decoding="async" onerror="this.remove()">` : '';
       let content = '';
       if (m.loading) {
         content = `<div class="modal-empty">${T('正在汇总近期资讯与作品…')}</div>`;
@@ -4869,7 +5180,7 @@
         const releaseRows = releases.map((r) => {
           const meta = [r.date, r.tracks ? T('{n} 首', { n: r.tracks }) : ''].filter(Boolean).join(' · ');
           const cover = r.cover
-            ? `<span class="artist-release-cover"><img src="${esc(r.cover)}" alt="" referrerpolicy="no-referrer" loading="lazy" onerror="this.remove()"></span>`
+            ? `<span class="artist-release-cover"><img src="${esc(r.cover)}" alt="" referrerpolicy="no-referrer" loading="lazy" decoding="async" onerror="this.remove()"></span>`
             : `<span class="artist-release-cover ph">♪</span>`;
           return `<button class="artist-release-item" data-act="modal-open-url" data-url="${esc(r.url)}" title="${esc(r.url)}">
             ${cover}<span class="artist-release-meta"><span class="artist-release-title">${esc(r.title)}</span><span class="artist-release-sub">${esc(meta)}</span></span>
@@ -5197,6 +5508,9 @@
     try {
       S.health = await api('GET', '/api/p2p/health');
     } catch (_) { /* 健康诊断失败不影响节点页其它内容 */ }
+    try {
+      S.fp = await api('GET', '/api/fingerprint');
+    } catch (_) { /* 指纹状态失败不影响节点页其它内容 */ }
     if (S.view === 'p2p') {
       const ae = document.activeElement;
       const typing = ae && (ae.id === 'peer-card' || ae.id === 'cache-dir-input' || ae.id === 'cache-lib-input' || ae.id === 'cache-limit-input' || ae.id === 'device-sync-key' || ae.id === 'seed-limit-input' || ae.id === 'seed-start-input' || ae.id === 'seed-end-input');
@@ -5844,6 +6158,22 @@
         break;
       case 'copy-card': copyText(S.p2p.status ? S.p2p.status.card : ''); break;
       case 'runtime-refresh': loadP2P(); break;
+      case 'runtime-trim': {
+        try {
+          S.runtime = await api('POST', '/api/runtime/trim');
+          toast(T('已执行内存回收'));
+          if (S.view === 'p2p') renderViewKeepScroll();
+        } catch (e) { toast(e.message); }
+        break;
+      }
+      case 'fingerprint-scan': {
+        try {
+          S.fp = await api('POST', '/api/fingerprint/scan');
+          toast(T('已开始后台补算音频指纹'));
+          if (S.view === 'p2p') renderViewKeepScroll();
+        } catch (e) { toast(e.message); }
+        break;
+      }
       case 'health-refresh': loadP2P(); break;
       case 'runtime-copy': {
         try {
@@ -6351,14 +6681,43 @@
     S.showLyric = savedLrc;
     updateBarLyric();
     $('#p-lrc').addEventListener('click', () => setShowLyric(!S.showLyric));
+    // 播放增强：响度均衡 / 淡入淡出 / 续播进度 / 队列恢复
+    let savedNorm = false, savedFade = 0;
+    try {
+      savedNorm = localStorage.getItem('musicnet.normEnabled') === '1';
+      savedFade = Number(localStorage.getItem('musicnet.fadeSec')) || 0;
+    } catch (_) { /* ignore */ }
+    S.fadeSec = [3, 5].includes(savedFade) ? savedFade : 0;
+    S.tmpNorm = savedNorm;
+    loadPositions();
+    restorePlayerState();
     // 音效模式
     let savedEq = 'off';
     try { savedEq = localStorage.getItem('musicnet.eqPreset') || 'off'; } catch (_) { /* ignore */ }
     setEqPreset(savedEq, false, true);
+    if (savedNorm) setNorm(true, false, true);
+    updateEqUi();
     $('#p-eq').addEventListener('click', (e) => { e.stopPropagation(); toggleEqMenu(); });
+    // 迷你 / 桌面歌词模式
+    const pMini = $('#p-mini');
+    if (pMini) {
+      pMini.innerHTML = ICON.chevronDown;
+      pMini.addEventListener('click', () => setMiniMode(!S.miniMode));
+    }
+    let savedMini = false;
+    try { savedMini = localStorage.getItem('musicnet.miniMode') === '1'; } catch (_) { /* ignore */ }
+    if (savedMini) setMiniMode(true, false);
+    setupMediaSession();
     const eqMenu = $('#eq-menu');
     if (eqMenu) {
       eqMenu.addEventListener('click', (e) => {
+        const ext = e.target.closest('[data-play-opt]');
+        if (ext) {
+          e.stopPropagation();
+          if (ext.dataset.playOpt === 'norm') setNorm(!S.normEnabled);
+          else if (ext.dataset.playOpt === 'fade') cycleFadeSec();
+          return;
+        }
         const opt = e.target.closest('[data-eq-preset]');
         if (!opt) return;
         e.stopPropagation();
@@ -6368,6 +6727,12 @@
     const npEq = $('#np-eq');
     if (npEq) {
       npEq.addEventListener('click', (e) => {
+        const ext = e.target.closest('[data-play-opt]');
+        if (ext) {
+          if (ext.dataset.playOpt === 'norm') setNorm(!S.normEnabled);
+          else if (ext.dataset.playOpt === 'fade') cycleFadeSec();
+          return;
+        }
         const opt = e.target.closest('[data-eq-preset]');
         if (!opt) return;
         chooseEqPreset(opt.dataset.eqPreset);
@@ -6443,9 +6808,12 @@
     });
 
     const vol = $('#p-vol');
-    audio.volume = vol.value / 100;
+    baseVolume = Number(vol.value) / 100 || 0.8;
+    if (S.normEnabled) { /* 音频图在首次播放时创建 */ }
+    applyFadeVolume();
     vol.addEventListener('input', () => {
-      audio.volume = vol.value / 100;
+      baseVolume = Number(vol.value) / 100 || 0;
+      applyFadeVolume();
       audio.muted = false;
       $('#p-mute').innerHTML = audio.volume === 0 ? ICON.mute : ICON.vol;
     });
@@ -6458,12 +6826,15 @@
       resumeEqAudio();
       S.playing = true;
       if (S.current && S.current.kind === 'radio') { S.prep.error = ''; }
+      if (fadeFactor < 0.9) fadeTo(1, 360);
       updatePlayerProgress();
       refreshPlayingRows();
       reportNowPlaying();
+      applyPendingSeek();
     });
     audio.addEventListener('pause', () => {
       S.playing = false;
+      rememberCurrentPosition(true);
       if (S.current && S.current.kind === 'radio') S.radio.buffering = false;
       updatePlayerProgress();
       refreshPlayingRows();
@@ -6498,6 +6869,7 @@
     audio.addEventListener('loadedmetadata', () => {
       if (S.current && S.current.kind === 'radio') return;
       if (audio.duration && isFinite(audio.duration)) $('#p-dur').textContent = fmtTime(audio.duration);
+      applyPendingSeek();
     });
     audio.addEventListener('timeupdate', () => {
       if (S.current && S.current.kind === 'radio') {
@@ -6512,7 +6884,15 @@
         }
       }
       if (S.np.open && S.np.tab === 'lyric') syncLyric(false);
-      if (S.showLyric) updateBarLyric();
+      if (S.showLyric || S.miniMode) updateBarLyric();
+      applyPendingSeek();
+      if (S.playing && !S.prep.active && audio.duration && isFinite(audio.duration)) {
+        const remain = audio.duration - audio.currentTime;
+        if (remain > 0 && remain < 16) prefetchNextTrack();
+        if (S.fadeSec > 0 && remain <= S.fadeSec && remain > 0.15 && S.playMode !== 'single') startCrossfade();
+        if (Date.now() - lastStateSaveAt > 5000) savePlayerState();
+      }
+      if (S.playing) rememberCurrentPosition(false);
     });
   }
 

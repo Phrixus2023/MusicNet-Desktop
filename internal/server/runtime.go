@@ -7,10 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"time"
 
 	"musicnet/internal/config"
+	"musicnet/internal/fingerprint"
 	"musicnet/internal/p2p"
 )
 
@@ -86,6 +88,7 @@ func tailLog(dataDir string, maxBytes int64, maxLines int) string {
 }
 
 func (s *Server) runtimeStatus() map[string]any {
+	s.maybeTrimMemory()
 	dataDir := dataDirForDeps(s)
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
@@ -115,8 +118,10 @@ func (s *Server) runtimeStatus() map[string]any {
 	downloadsBytes, _ := dirUsage(filepath.Join(updatesDir, "downloads"))
 
 	cacheInfo := map[string]any{}
+	fpCount := 0
 	if s.d.Cache != nil {
 		tracks, bytes := s.d.Cache.Stats()
+		fpCount = s.d.Cache.FingerprintCount()
 		cacheInfo = map[string]any{
 			"tracks":        tracks,
 			"bytes":         bytes,
@@ -160,6 +165,10 @@ func (s *Server) runtimeStatus() map[string]any {
 		"cpu_seconds": cpuSec,
 		"cpu_percent": cpuPct,
 		"cache":       cacheInfo,
+		"fingerprint": map[string]any{
+			"available":         fingerprint.Available(),
+			"fingerprint_count": fpCount,
+		},
 		"storage": map[string]any{
 			"data_dir":        dataDir,
 			"log_bytes":       logBytes,
@@ -172,6 +181,31 @@ func (s *Server) runtimeStatus() map[string]any {
 		},
 		"p2p": p2pInfo,
 	}
+}
+
+// maybeTrimMemory 在进程常驻内存较高时按节流间隔主动 GC 并归还空闲页给系统，
+// 避免长时间挂机后 RSS 只升不降；正常占用时不做额外操作。
+func (s *Server) maybeTrimMemory() {
+	rss, _ := processMemoryBytes()
+	if rss < 1500<<20 {
+		return
+	}
+	s.trimMu.Lock()
+	defer s.trimMu.Unlock()
+	if time.Since(s.lastTrimAt) < 5*time.Minute {
+		return
+	}
+	s.lastTrimAt = time.Now()
+	debug.FreeOSMemory()
+	s.d.Logf("[runtime] 内存占用较高（%.0f MB），已执行 GC 并归还空闲内存", float64(rss)/(1<<20))
+}
+
+func (s *Server) handleRuntimeTrim(w http.ResponseWriter, r *http.Request) {
+	s.trimMu.Lock()
+	s.lastTrimAt = time.Now()
+	s.trimMu.Unlock()
+	debug.FreeOSMemory()
+	writeJSON(w, http.StatusOK, s.runtimeStatus())
 }
 
 func (s *Server) handleRuntimeStatus(w http.ResponseWriter, r *http.Request) {

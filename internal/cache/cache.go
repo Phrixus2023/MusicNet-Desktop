@@ -401,6 +401,93 @@ func (s *Store) FingerprintCount() int {
 	return len(seen)
 }
 
+// FingerprintTrack 是通过音频指纹判定为同一录音的一个曲目键条目。
+type FingerprintTrack struct {
+	Key         string `json:"key"`
+	Hash        string `json:"hash"`
+	Title       string `json:"title,omitempty"`
+	Artist      string `json:"artist,omitempty"`
+	Quality     string `json:"quality,omitempty"`
+	Source      string `json:"source,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+}
+
+// FingerprintGroup 是一组音频指纹相同（同一录音 / 同曲不同源）的曲目。
+type FingerprintGroup struct {
+	Fingerprint string             `json:"fingerprint"`
+	Tracks      []FingerprintTrack `json:"tracks"`
+}
+
+// FingerprintGroups 返回包含多个曲目键的指纹分组，用于「重复歌曲 / 同曲不同源」整理。
+func (s *Store) FingerprintGroups() []FingerprintGroup {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	byFP := map[string][]FingerprintTrack{}
+	for _, m := range s.cat.Tracks {
+		if m == nil || m.Fingerprint == "" || m.Key == "" || m.Hash == "" {
+			continue
+		}
+		byFP[m.Fingerprint] = append(byFP[m.Fingerprint], FingerprintTrack{
+			Key: m.Key, Hash: m.Hash, Title: m.Title, Artist: m.Artist,
+			Quality: m.Quality, Source: m.Source, Fingerprint: m.Fingerprint,
+		})
+	}
+	var out []FingerprintGroup
+	for fp, list := range byFP {
+		if len(list) < 2 {
+			continue
+		}
+		sort.Slice(list, func(i, j int) bool { return list[i].Key < list[j].Key })
+		out = append(out, FingerprintGroup{Fingerprint: fp, Tracks: list})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Fingerprint < out[j].Fingerprint })
+	return out
+}
+
+// UnfingerprintedHashes 返回尚未计算指纹且有本地音频的哈希列表（每个哈希仅返回一次）。
+func (s *Store) UnfingerprintedHashes() []string {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range s.cat.Tracks {
+		if m == nil || m.Hash == "" || m.Fingerprint != "" || seen[m.Hash] {
+			continue
+		}
+		if !s.partsExistLocked(m) {
+			continue
+		}
+		seen[m.Hash] = true
+		out = append(out, m.Hash)
+	}
+	return out
+}
+
+// Suffix 返回某个音频哈希在缓存中的文件后缀（如 mp3 / flac），未知时返回空串。
+func (s *Store) Suffix(hash string) string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if info, ok := s.ext[hash]; ok {
+		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(info.Path)), ".")
+		if ext != "" {
+			return ext
+		}
+	}
+	if m, ok := s.byHashLocked(hash); ok {
+		return strings.TrimPrefix(strings.ToLower(m.Ext), ".")
+	}
+	return ""
+}
+
 // FindByFingerprint 在本地缓存中查找与给定指纹相似的已有音频（跳过 excludeHash），返回其元数据。
 func (s *Store) FindByFingerprint(fp, excludeHash string) (*Meta, bool) {
 	if s == nil || strings.TrimSpace(fp) == "" {

@@ -1964,3 +1964,42 @@ body.win-maximized:not([data-skin="smooth"]):not([data-skin="light"]) #app { bor
 .health-row.error .health-dot { background: #ff6b7a; }
 .health-title { font-size: 13px; font-weight: 600; color: var(--text); }
 .health-detail { margin-top: 2px; font-size: 12.5px; line-height: 1.55; color: var(--sub); word-break: break-word; }
+
+/* ---------- 播放增强与迷你 / 桌面歌词模式 ---------- */
+.vol-tools #p-mini svg { width: 16px; height: 16px; transform: rotate(45deg); }
+.vol-tools #p-mini.on { color: var(--accent); background: rgba(61, 220, 151, .12); }
+.eq-menu-group-title { padding: 10px 8px 4px; margin-top: 4px; border-top: 1px solid var(--line-soft); font-size: 11.5px; color: var(--dim); }
+.eq-extra { display: flex; align-items: center; gap: 8px; }
+.eq-extra-val { margin-left: auto; font-size: 11px; color: var(--dim); font-weight: 500; }
+.np-extras { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 4px; }
+.np-extras .eq-card { display: flex; align-items: center; justify-content: space-between; min-height: 42px; }
+body.mini-mode #app { grid-template-columns: 1fr; grid-template-rows: 1fr; }
+body.mini-mode .side, body.mini-mode .main { display: none !important; }
+body.mini-mode .player {
+  grid-column: 1; grid-row: 1;
+  height: 100vh; padding: 22px 14px 8px; gap: 6px 12px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr);
+  align-content: center;
+}
+body.mini-mode .now { grid-column: 1; grid-row: 1; margin: 0; padding: 4px; min-width: 0; }
+body.mini-mode .now-cover { width: 38px; height: 38px; }
+body.mini-mode .now-lyric { display: block; font-size: 12.5px; }
+body.mini-mode .now-lyric[hidden] { display: none; }
+body.mini-mode .controls { grid-column: 2; grid-row: 1; }
+body.mini-mode .vol { display: none; }
+body.mini-mode .ctrl-row { gap: 10px; }
+body.mini-mode .ctrl-row .icon-btn { width: 30px; height: 30px; }
+body.mini-mode .play-btn { width: 38px; height: 38px; }
+body.mini-mode .seek-row { padding: 0 12px; top: 6px; }
+body.mini-mode .win-drag { display: block; left: 0; right: 90px; height: 30px; background: transparent; }
+body.mini-mode .win-ctrls { top: 2px; right: 4px; transform: scale(.86); transform-origin: top right; }
+body.mini-mode .sm-wave, body.mini-mode .badge.origin { display: none; }
+
+/* ---------- 音频指纹 / 重复歌曲 ---------- */
+.fp-card .health-head { align-items: center; }
+.fp-groups { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.fp-group { padding: 9px 10px; border-radius: 9px; background: var(--panel2); border: 1px solid var(--line-soft); }
+.fp-group-head { font-size: 13px; font-weight: 600; margin-bottom: 5px; }
+.fp-track { display: flex; gap: 8px; align-items: center; padding: 3px 0; font-size: 12px; min-width: 0; }
+.fp-key { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

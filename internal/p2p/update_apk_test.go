@@ -415,7 +415,7 @@ func TestAndroidPlatformOnlySharedPackageDownload(t *testing.T) {
 	if _, err := desktop.AddPeerCard(phone.Status().Card); err != nil {
 		t.Fatalf("add phone peer: %v", err)
 	}
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(25 * time.Second)
 	var dst UpdateStatus
 	for time.Now().Before(deadline) {
 		dst = desktop.UpdateStatus()

@@ -1,10 +1,121 @@
 package server
 
 import (
+	"io"
+	"net/http"
+
 	"musicnet/internal/cache"
 	"musicnet/internal/fingerprint"
 	"musicnet/internal/model"
 )
+
+type fingerprintScanState struct {
+	Running bool   `json:"running"`
+	Total   int    `json:"total"`
+	Done    int    `json:"done"`
+	Failed  int    `json:"failed"`
+	Error   string `json:"error,omitempty"`
+}
+
+func (s *Server) fingerprintReport() map[string]any {
+	available := fingerprint.Available()
+	total := 0
+	var groups []cache.FingerprintGroup
+	if s != nil && s.d.Cache != nil {
+		total = s.d.Cache.FingerprintCount()
+		groups = s.d.Cache.FingerprintGroups()
+	}
+	if groups == nil {
+		groups = []cache.FingerprintGroup{}
+	}
+	s.fpScanMu.Lock()
+	scan := s.fpScan
+	s.fpScanMu.Unlock()
+	return map[string]any{
+		"available":         available,
+		"fingerprint_count": total,
+		"groups":            groups,
+		"scan":              scan,
+	}
+}
+
+func (s *Server) handleFingerprintGet(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.fingerprintReport())
+}
+
+func (s *Server) handleFingerprintScan(w http.ResponseWriter, r *http.Request) {
+	if s.d.Cache == nil {
+		writeErr(w, http.StatusBadRequest, "缓存未启用")
+		return
+	}
+	if !fingerprint.Available() {
+		writeErr(w, http.StatusBadRequest, "未检测到 ffmpeg，无法补算音频指纹；安装 ffmpeg 并加入 PATH 后重启即可")
+		return
+	}
+	s.startFingerprintScan()
+	writeJSON(w, http.StatusOK, s.fingerprintReport())
+}
+
+// startFingerprintScan 在后台低优先级补算缓存中尚未计算指纹的音频。
+func (s *Server) startFingerprintScan() {
+	if s == nil || s.d.Cache == nil || !fingerprint.Available() {
+		return
+	}
+	s.fpScanMu.Lock()
+	if s.fpScan.Running {
+		s.fpScanMu.Unlock()
+		return
+	}
+	hashes := s.d.Cache.UnfingerprintedHashes()
+	s.fpScan = fingerprintScanState{Running: true, Total: len(hashes)}
+	s.fpScanMu.Unlock()
+	if len(hashes) == 0 {
+		s.fpScanMu.Lock()
+		s.fpScan.Running = false
+		s.fpScanMu.Unlock()
+		return
+	}
+	go func() {
+		defer func() {
+			s.fpScanMu.Lock()
+			s.fpScan.Running = false
+			s.fpScanMu.Unlock()
+		}()
+		for _, hash := range hashes {
+			if err := s.fingerprintHash(hash); err != nil {
+				s.fpScanMu.Lock()
+				s.fpScan.Failed++
+				s.fpScanMu.Unlock()
+			}
+			s.fpScanMu.Lock()
+			s.fpScan.Done++
+			s.fpScanMu.Unlock()
+		}
+		s.RefreshSeedWhitelist()
+		s.d.Logf("[fingerprint] 后台补算完成：共 %d 首，失败 %d 首", len(hashes), s.fpScan.Failed)
+	}()
+}
+
+func (s *Server) fingerprintHash(hash string) error {
+	rc, _, err := s.d.Cache.OpenAudio(hash)
+	if err != nil {
+		return err
+	}
+	data, rerr := io.ReadAll(rc)
+	_ = rc.Close()
+	if rerr != nil || len(data) == 0 {
+		return rerr
+	}
+	ext := s.d.Cache.Suffix(hash)
+	if ext == "" {
+		ext = cache.SniffExt(data, "mp3")
+	}
+	fp, err := fingerprint.ComputeBytes(data, ext)
+	if err != nil || fp == "" {
+		return err
+	}
+	return s.d.Cache.SetFingerprint(hash, fp)
+}
 
 // cacheFingerprintAsync 在播放准备完成后异步计算音频指纹并写回缓存目录（不阻塞播放）。
 func (s *Server) cacheFingerprintAsync(hash string, data []byte, ext string) {

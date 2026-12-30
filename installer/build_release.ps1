@@ -1,7 +1,7 @@
 # 构建 MusicNet Desktop 本地发行包（exe + 便携 zip + NSIS 安装包）。
 # 用法：pwsh -File installer\build_release.ps1
 param(
-    [string]$Version = '0.1.103',
+    [string]$Version = '0.1.104',
     [switch]$SkipTests
 )
 
@@ -28,12 +28,33 @@ $env:CGO_ENABLED = '0'
 & go build -tags "desktop,production" -trimpath -ldflags "-H windowsgui -s -w -X main.version=$Version" -o (Join-Path $bundle 'musicnet.exe') .
 if ($LASTEXITCODE -ne 0) { throw 'go build failed' }
 
+# 统一 Yao 宿主：打包自带 yaod.exe，避免用户机器没有 Yao-Core 源码 / Go 工具链时无法启动 P2P。
+$yaoCore = Join-Path (Split-Path -Parent $root) 'Yao-Core'
+$yaodOut = Join-Path $bundle 'yaod.exe'
+$yaodBuilt = $false
+if (Test-Path (Join-Path $yaoCore 'cmd\yaod')) {
+    $oldLoc = Get-Location
+    Set-Location $yaoCore
+    try {
+        & go build -trimpath -ldflags "-s -w" -o $yaodOut ./cmd/yaod
+        if ($LASTEXITCODE -eq 0) { $yaodBuilt = $true }
+    } finally {
+        Set-Location $oldLoc
+    }
+}
+if (-not $yaodBuilt) {
+    $fallback = Join-Path $yaoCore 'yaod.exe'
+    if (Test-Path $fallback) { Copy-Item $fallback $yaodOut -Force; $yaodBuilt = $true }
+}
+if (-not $yaodBuilt) { throw '未找到或无法构建 yaod.exe（需要同级 Yao-Core 目录）' }
+
 Copy-Item (Join-Path $root 'README.md') (Join-Path $bundle 'README.md') -Force
 Copy-Item (Join-Path $root 'docs\HELP.md') (Join-Path $bundle 'docs\HELP.md') -Force
 Copy-Item (Join-Path $root 'docs\RELEASE_NOTES.md') (Join-Path $bundle 'RELEASE_NOTES.md') -Force
 
 $exeHash = (Get-FileHash (Join-Path $bundle 'musicnet.exe') -Algorithm SHA256).Hash.ToLower()
-"SHA256 $exeHash  musicnet.exe" | Set-Content (Join-Path $bundle 'SHA256SUMS.txt') -Encoding ascii
+$yaodHash = (Get-FileHash (Join-Path $bundle 'yaod.exe') -Algorithm SHA256).Hash.ToLower()
+@("SHA256 $exeHash  musicnet.exe", "SHA256 $yaodHash  yaod.exe") | Set-Content (Join-Path $bundle 'SHA256SUMS.txt') -Encoding ascii
 
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path $bundle -DestinationPath $zip -CompressionLevel Optimal

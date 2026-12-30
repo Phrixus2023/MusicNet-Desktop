@@ -19,7 +19,36 @@ var (
 	builtBin  string
 	buildErr  error
 	buildOnce sync.Once
+
+	hostErrMu   sync.Mutex
+	hostLastErr string
 )
+
+// LastHostError 返回最近一次宿主拉起/探测失败的诊断信息；成功启动后清空。
+// 供健康诊断面板显示，避免用户只能看到 P2P 离线却不知道宿主侧车为何没起来。
+func LastHostError() string {
+	hostErrMu.Lock()
+	defer hostErrMu.Unlock()
+	return hostLastErr
+}
+
+func setHostError(msg string) {
+	hostErrMu.Lock()
+	hostLastErr = msg
+	hostErrMu.Unlock()
+}
+
+func tailFile(path string, max int) string {
+	b, e := os.ReadFile(path)
+	if e != nil || len(b) == 0 {
+		return ""
+	}
+	start := len(b) - max
+	if start < 0 {
+		start = 0
+	}
+	return strings.TrimSpace(string(b[start:]))
+}
 
 // EnsureLocal 确保 runtimePath 指向一个活着的统一 Yao-Core 宿主。
 // 若已有活宿主直接复用；否则在 homeDir 拉起 `yaod apphost` 侧车进程
@@ -34,16 +63,33 @@ func EnsureLocal(ctx context.Context, runtimePath, homeDir, name string) (*Clien
 // 先尝试指定端口；若宿主在该端口启动失败，退回随机端口再试一次。
 func EnsureLocalPort(ctx context.Context, runtimePath, homeDir, name string, udpPort int) (*Client, error) {
 	if c, err := probeRuntime(ctx, runtimePath); err == nil {
+		setHostError("")
 		return c, nil
 	}
-	c, err := launchLocal(ctx, runtimePath, homeDir, name, udpPort)
-	if err != nil && udpPort != 0 {
-		return launchLocal(ctx, runtimePath, homeDir, name, 0)
+	// 最多尝试两次：首次若侧车进程在启动窗口内提前退出（端口冲突等），清理 runtime 后重试一次；
+	// 指定端口连续失败时再退回随机端口一次。
+	ports := []int{udpPort, udpPort}
+	if udpPort != 0 {
+		ports = append(ports, 0)
 	}
-	return c, err
+	var lastErr error
+	for _, port := range ports {
+		c, err := launchLocalAttempt(ctx, runtimePath, homeDir, name, port)
+		if err == nil {
+			setHostError("")
+			return c, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			break
+		}
+		time.Sleep(180 * time.Millisecond)
+	}
+	setHostError(lastErr.Error())
+	return nil, lastErr
 }
 
-func launchLocal(ctx context.Context, runtimePath, homeDir, name string, udpPort int) (*Client, error) {
+func launchLocalAttempt(ctx context.Context, runtimePath, homeDir, name string, udpPort int) (*Client, error) {
 	if err := os.MkdirAll(homeDir, 0o755); err != nil {
 		return nil, fmt.Errorf("创建宿主目录失败: %w", err)
 	}
@@ -77,13 +123,23 @@ func launchLocal(ctx context.Context, runtimePath, homeDir, name string, udpPort
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("拉起 yaod apphost 失败: %w", err)
 	}
-	go func() { _ = cmd.Wait() }()
+	exitCh := make(chan error, 1)
+	go func() { exitCh <- cmd.Wait() }()
 
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(35 * time.Second)
 	var lastErr error
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		select {
+		case werr := <-exitCh:
+			tail := tailFile(logPath, 800)
+			if tail != "" {
+				return nil, fmt.Errorf("yaod apphost 提前退出（%v）; 日志: %s", werr, tail)
+			}
+			return nil, fmt.Errorf("yaod apphost 提前退出（%v）", werr)
+		default:
 		}
 		c, err := probeRuntime(ctx, runtimePath)
 		if err == nil {
@@ -92,17 +148,16 @@ func launchLocal(ctx context.Context, runtimePath, homeDir, name string, udpPort
 			return c, nil
 		}
 		lastErr = err
-		time.Sleep(120 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
 	}
-	tail := ""
-	if b, e := os.ReadFile(logPath); e == nil && len(b) > 0 {
-		start := len(b) - 600
-		if start < 0 {
-			start = 0
-		}
-		tail = strings.TrimSpace(string(b[start:]))
+	if cmd.Process != nil {
+		_ = cmd.Process.Kill()
 	}
-	return nil, fmt.Errorf("等待统一宿主启动超时: %v; 日志: %s", lastErr, tail)
+	tail := tailFile(logPath, 800)
+	if tail != "" {
+		return nil, fmt.Errorf("等待统一宿主启动超时: %v; 日志: %s", lastErr, tail)
+	}
+	return nil, fmt.Errorf("等待统一宿主启动超时: %v", lastErr)
 }
 
 // StopSidecar 终止由 EnsureLocal 拉起的侧车宿主（复用的外部宿主不会被动）。
@@ -151,6 +206,9 @@ func resolveYaodBinary() (string, error) {
 		}
 		return "", fmt.Errorf("YAO_BIN 指向的文件不存在: %s", p)
 	}
+	if p := bundledYaodPath(); p != "" {
+		return p, nil
+	}
 	if p, err := exec.LookPath("yaod"); err == nil {
 		return p, nil
 	}
@@ -180,6 +238,25 @@ func resolveYaodBinary() (string, error) {
 		return "", buildErr
 	}
 	return builtBin, nil
+}
+
+// bundledYaodPath 查找与 musicnet 可执行文件放在同一目录的 yaod（安装包/便携包自带）。
+func bundledYaodPath() string {
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
+		return ""
+	}
+	dir := filepath.Dir(exe)
+	name := "yaod"
+	if runtime.GOOS == "windows" {
+		name = "yaod.exe"
+	}
+	for _, cand := range []string{filepath.Join(dir, name), filepath.Join(dir, "resources", name)} {
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			return cand
+		}
+	}
+	return ""
 }
 
 func findYaoCoreDir() string {

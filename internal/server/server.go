@@ -78,6 +78,14 @@ type Server struct {
 	cpuMu      sync.Mutex
 	cpuLastSec float64
 	cpuLastAt  time.Time
+
+	// 音频指纹后台补算任务状态。
+	fpScanMu sync.Mutex
+	fpScan   fingerprintScanState
+
+	// 内存压力自动回收节流。
+	trimMu     sync.Mutex
+	lastTrimAt time.Time
 }
 
 // New 构造 Server 并注册全部路由。
@@ -104,6 +112,7 @@ func (s *Server) routes() {
 	// Go 1.22+ 模式路由：方法 + 路径 + 通配符。
 	s.mux.HandleFunc("GET /api/status", s.handleStatus)
 	s.mux.HandleFunc("GET /api/runtime/status", s.handleRuntimeStatus)
+	s.mux.HandleFunc("POST /api/runtime/trim", s.handleRuntimeTrim)
 	s.mux.HandleFunc("GET /api/runtime/diagnostic", s.handleRuntimeDiagnostic)
 	s.mux.HandleFunc("GET /api/about", s.handleAbout)
 	s.mux.HandleFunc("GET /api/about/help", s.handleAboutHelp)
@@ -144,6 +153,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/offline/control", s.handleOfflineControl)
 	s.mux.HandleFunc("GET /api/seed-whitelist", s.handleSeedWhitelistGet)
 	s.mux.HandleFunc("POST /api/seed-whitelist/toggle", s.handleSeedWhitelistToggle)
+	s.mux.HandleFunc("GET /api/fingerprint", s.handleFingerprintGet)
+	s.mux.HandleFunc("POST /api/fingerprint/scan", s.handleFingerprintScan)
 	s.mux.HandleFunc("GET /api/stream/{id}", s.handleStream)
 	s.mux.HandleFunc("GET /api/audio/{hash}", s.handleAudio)
 	s.mux.HandleFunc("GET /api/cache", s.handleCacheList)

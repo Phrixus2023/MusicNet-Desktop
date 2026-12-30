@@ -410,6 +410,10 @@ type Service struct {
 	pendingServes map[string]*pendingServe
 	contribTimer  *time.Timer
 
+	peerPerfMu sync.Mutex
+	peerPerf   map[string]*peerPerf
+	partialDir string
+
 	// 单曲 P2P 取用热度（近 7 天统计，发布到 DHT 供在线节点汇总，详见 heat.go）。
 	heatMu        sync.Mutex
 	heatFile      heatFile
@@ -623,6 +627,8 @@ func New(cfg Config, id *identity.Identity) (*Service, error) {
 		serveKeys:        map[string]serveKeyTarget{},
 		pendingServes:    map[string]*pendingServe{},
 		contribPath:      filepath.Join(cfg.Dir, "contrib.json"),
+		peerPerf:         map[string]*peerPerf{},
+		partialDir:       filepath.Join(cfg.Dir, "partial"),
 		updateServeKeys:  map[string]updateServeTarget{},
 		updPendingServes: map[string]*pendingUpdateServe{},
 	}
@@ -631,6 +637,7 @@ func New(cfg Config, id *identity.Identity) (*Service, error) {
 	s.seedScheduleStart = defaultSeedScheduleStart
 	s.seedScheduleEnd = defaultSeedScheduleEnd
 	s.loadContributionLocked()
+	go s.prunePartialBlocks()
 	s.initHeat()
 	s.initNowPlaying()
 	s.initUpdate()
@@ -2066,6 +2073,10 @@ func (s *Service) cachedCatalogForLookup(id string) *cache.Catalog {
 // 无命中时快速回落在在线音源，避免逐个节点串行超时导致检索很久。
 func (s *Service) FindProviders(key string) []Provider {
 	ids := s.lookupPeerIDs()
+	if len(ids) == 0 {
+		// 没有任何在线节点时直接快速失败，不再空等发现服务目录索引。
+		return nil
+	}
 	// 0) 先只看各节点已在内存里的目录缓存，不发起网络请求。
 	//    过期目录后台刷新，冷目录留到下一步按摘要索引筛选后再拉取。
 	cats := make(map[string]*cache.Catalog, len(ids))
@@ -2169,6 +2180,10 @@ func (s *Service) FindProviders(key string) []Provider {
 		if hits[i].online != hits[j].online {
 			return hits[i].online
 		}
+		// 同等条件下优先近期延迟低、成功率高的节点。
+		if si, sj := s.peerScore(hits[i].p.PeerID), s.peerScore(hits[j].p.PeerID); si != sj {
+			return si < sj
+		}
 		if hits[i].lastSeen != hits[j].lastSeen {
 			return hits[i].lastSeen > hits[j].lastSeen
 		}
@@ -2188,6 +2203,9 @@ func (s *Service) FindCrossSourceProviders(q TrackQuery) []Provider {
 		return nil
 	}
 	ids := s.lookupPeerIDs()
+	if len(ids) == 0 {
+		return nil
+	}
 	type cand struct {
 		p        Provider
 		tier     int
@@ -2258,6 +2276,9 @@ func (s *Service) FindCrossSourceProviders(q TrackQuery) []Provider {
 		}
 		if cands[i].online != cands[j].online {
 			return cands[i].online
+		}
+		if si, sj := s.peerScore(cands[i].p.PeerID), s.peerScore(cands[j].p.PeerID); si != sj {
+			return si < sj
 		}
 		if cands[i].diff != cands[j].diff {
 			return cands[i].diff < cands[j].diff
@@ -2508,6 +2529,9 @@ func (s *Service) fetchMetaFromPeersParallel(providers []Provider, progress Trac
 		data, err := s.fetchMetaFromPeer(canonical.peer.PeerID, canonical.peer.Meta, progress, sink)
 		return data, canonical.peer.PeerID, canonical.peer.PeerName, err
 	}
+	sort.SliceStable(active, func(i, j int) bool {
+		return s.peerScore(active[i].peer.PeerID) < s.peerScore(active[j].peer.PeerID)
+	})
 
 	// 2) 构建按顺序排列的块任务。
 	var tasks []parallelBlockTask
@@ -2561,22 +2585,31 @@ func (s *Service) fetchMetaFromPeersParallel(providers []Provider, progress Trac
 				task := tasks[seq]
 				start := int(rr.Add(1)-1) % len(active)
 				var block []byte
-				var peerIdx int
+				var peerIdx int = -1
 				var last error
 				skippedUnhealthy := false
-				for attempt := 0; attempt < len(active); attempt++ {
+				if cachedBlock := s.loadPartialBlock(task.hash); len(cachedBlock) > 0 {
+					sum := sha256.Sum256(cachedBlock)
+					if hex.EncodeToString(sum[:]) == task.hash {
+						block = cachedBlock
+					}
+				}
+				for attempt := 0; block == nil && attempt < len(active); attempt++ {
 					idx := (start + attempt) % len(active)
 					// 连续失败多次的节点排到本轮最后再试，减少坏节点拖慢整体进度。
 					if active[idx].fails.Load() >= 3 {
 						skippedUnhealthy = true
 						continue
 					}
+					t0 := time.Now()
 					data, err := active[idx].fetch(task.key)
+					s.recordPeerResult(active[idx].peer.PeerID, time.Since(t0), err == nil)
 					if err == nil {
 						sum := sha256.Sum256(data)
 						if hex.EncodeToString(sum[:]) == task.hash {
 							block = data
 							peerIdx = idx
+							s.savePartialBlock(task.hash, data)
 							last = nil
 							break
 						}
@@ -2588,12 +2621,15 @@ func (s *Service) fetchMetaFromPeersParallel(providers []Provider, progress Trac
 				if block == nil && skippedUnhealthy {
 					// 如果有节点因健康检查被跳过，最后兜底全量试一遍，避免所有节点都失败时直接放弃。
 					for idx := range active {
+						t0 := time.Now()
 						data, err := active[idx].fetch(task.key)
+						s.recordPeerResult(active[idx].peer.PeerID, time.Since(t0), err == nil)
 						if err == nil {
 							sum := sha256.Sum256(data)
 							if hex.EncodeToString(sum[:]) == task.hash {
 								block = data
 								peerIdx = idx
+								s.savePartialBlock(task.hash, data)
 								last = nil
 								break
 							}
@@ -2680,7 +2716,9 @@ func (s *Service) fetchMetaFromPeersParallel(providers []Provider, progress Trac
 					return fail(fmt.Errorf("写入播放流失败: %w", werr))
 				}
 			}
-			peerUse[res.peerIdx]++
+			if res.peerIdx >= 0 {
+				peerUse[res.peerIdx]++
+			}
 			if task.blockIdx == len(canonical.manifests[task.partIdx].Chunks)-1 {
 				if int64(partBuf.Len()) != part.Size {
 					cancel()
@@ -2712,6 +2750,9 @@ func (s *Service) fetchMetaFromPeersParallel(providers []Provider, progress Trac
 		if peerUse[i] > peerUse[bestIdx] {
 			bestIdx = i
 		}
+	}
+	for _, t := range tasks {
+		s.clearPartialBlocks([]string{t.hash})
 	}
 	return buf.Bytes(), active[bestIdx].peer.PeerID, active[bestIdx].peer.PeerName, nil
 }
@@ -2769,6 +2810,7 @@ func (s *Service) fetchMetaFromPeer(peerID string, m *cache.Meta, progress Track
 		return nil, err
 	}
 	progress("p2p_fetch", 0, totalBlocks)
+	blockHashes := make([]string, 0, totalBlocks)
 	for i, part := range m.Parts {
 		man := manifests[i]
 		bs := man.ChunkSize
@@ -2777,16 +2819,32 @@ func (s *Service) fetchMetaFromPeer(peerID string, m *cache.Meta, progress Track
 		}
 		var partBuf bytes.Buffer
 		for bi, ch := range man.Chunks {
-			block, err := fetcher.Fetch(chunk.ChunkKey(ch))
-			if err != nil {
-				return fail(fmt.Errorf("第 %d/%d 段第 %d 块不可达: %w", i+1, len(m.Parts), bi+1, err))
+			var block []byte
+			if cached := s.loadPartialBlock(ch); len(cached) > 0 {
+				sum := sha256.Sum256(cached)
+				if hex.EncodeToString(sum[:]) == ch {
+					block = cached
+				}
+			}
+			if block == nil {
+				t0 := time.Now()
+				data, err := fetcher.Fetch(chunk.ChunkKey(ch))
+				s.recordPeerResult(peerID, time.Since(t0), err == nil)
+				if err != nil {
+					return fail(fmt.Errorf("第 %d/%d 段第 %d 块不可达: %w", i+1, len(m.Parts), bi+1, err))
+				}
+				if len(data) > bs || int64(partBuf.Len())+int64(len(data)) > part.Size {
+					return fail(fmt.Errorf("第 %d/%d 段第 %d 块内容超长", i+1, len(m.Parts), bi+1))
+				}
+				sum := sha256.Sum256(data)
+				if hex.EncodeToString(sum[:]) != ch {
+					return fail(fmt.Errorf("第 %d/%d 段第 %d 块哈希不匹配", i+1, len(m.Parts), bi+1))
+				}
+				s.savePartialBlock(ch, data)
+				block = data
 			}
 			if len(block) > bs || int64(partBuf.Len())+int64(len(block)) > part.Size {
 				return fail(fmt.Errorf("第 %d/%d 段第 %d 块内容超长", i+1, len(m.Parts), bi+1))
-			}
-			sum := sha256.Sum256(block)
-			if hex.EncodeToString(sum[:]) != ch {
-				return fail(fmt.Errorf("第 %d/%d 段第 %d 块哈希不匹配", i+1, len(m.Parts), bi+1))
 			}
 			partBuf.Write(block)
 			if sink != nil {
@@ -2794,6 +2852,7 @@ func (s *Service) fetchMetaFromPeer(peerID string, m *cache.Meta, progress Track
 					return fail(fmt.Errorf("写入播放流失败: %w", werr))
 				}
 			}
+			blockHashes = append(blockHashes, ch)
 			done++
 			progress("p2p_fetch", done, totalBlocks)
 		}
@@ -2813,6 +2872,7 @@ func (s *Service) fetchMetaFromPeer(peerID string, m *cache.Meta, progress Track
 	if hex.EncodeToString(sum[:]) != m.Hash {
 		return fail(errors.New("整曲哈希校验失败（内容与目录不符）"))
 	}
+	s.clearPartialBlocks(blockHashes)
 	return buf.Bytes(), nil
 }
 

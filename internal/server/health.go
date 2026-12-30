@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"time"
 
+	"musicnet/internal/fingerprint"
+	"musicnet/internal/hostcore"
 	"musicnet/internal/p2p"
 )
 
@@ -231,6 +233,22 @@ func (s *Server) handleP2PHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	checks = append(checks, healthCheck{ID: "cache", Level: cacheLevel, Title: "缓存与离线", Detail: cacheDetail})
+
+	// 音频指纹与同曲复用
+	fpTotal := s.d.Cache.FingerprintCount()
+	if !fingerprint.Available() {
+		checks = append(checks, healthCheck{ID: "fingerprint", Level: "warn", Title: "音频指纹", Detail: "未检测到 ffmpeg，跨源同曲指纹复用暂不可用（不影响正常播放）；安装 ffmpeg 并加入 PATH 后重启即可启用"})
+	} else {
+		pending := len(s.d.Cache.UnfingerprintedHashes())
+		fpDetail := fmt.Sprintf("ffmpeg 可用 · 已生成 %d 个音频指纹", fpTotal)
+		if pending > 0 {
+			fpDetail += fmt.Sprintf(" · 还有 %d 首待补算（可在「重复歌曲」卡片后台补算）", pending)
+		}
+		checks = append(checks, healthCheck{ID: "fingerprint", Level: "ok", Title: "音频指纹", Detail: fpDetail})
+	}
+	if herr := hostcore.LastHostError(); herr != "" {
+		checks = append(checks, healthCheck{ID: "host", Level: "warn", Title: "统一 Yao 宿主", Detail: "宿主侧车启动曾失败：" + herr})
+	}
 
 	// 今日流量
 	m.TodayUploadCalls = contrib.TodayCalls
