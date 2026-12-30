@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDiscoverDeclareWithdrawAndNodeInfo(t *testing.T) {
@@ -94,5 +95,41 @@ func TestDiscoverRejectsStaleRuntime(t *testing.T) {
 	}
 	if _, err := Discover(context.Background(), path); err == nil {
 		t.Fatal("残留/不可达 runtime.json 应被视为无效")
+	}
+}
+
+func TestEnsureLocalSidecarAndNodeCapabilities(t *testing.T) {
+	dir := t.TempDir()
+	rtPath := filepath.Join(dir, "host", "runtime.json")
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	c, err := EnsureLocal(ctx, rtPath, filepath.Join(dir, "host"), "musicnet-test")
+	if err != nil {
+		if strings.Contains(err.Error(), "未找到 yaod") || strings.Contains(err.Error(), "构建 yaod 失败") {
+			t.Skipf("本环境没有可用的 Yao-Core 源或 yaod: %v", err)
+		}
+		t.Fatalf("EnsureLocal: %v", err)
+	}
+	defer func() {
+		c.StopSidecar()
+		time.Sleep(250 * time.Millisecond)
+	}()
+	info, err := c.NodeInfo(ctx)
+	if err != nil {
+		t.Fatalf("NodeInfo: %v", err)
+	}
+	if info.UDPPort <= 0 || !info.HasBridge || !info.HasIdentity {
+		t.Fatalf("侧车宿主信息不完整: %+v", info)
+	}
+	card, err := c.NodeCard(ctx, []string{"udp/127.0.0.1:1"}, "musicnet-test", "note")
+	if err != nil || !strings.HasPrefix(card, "YAO1:") {
+		t.Fatalf("NodeCard: %q err=%v", card, err)
+	}
+	if ok, err := c.DHTStoreRaw(ctx, "musicnet:test-raw", []byte("value-1"), time.Minute); err != nil || !ok {
+		t.Fatalf("DHTStoreRaw: ok=%v err=%v", ok, err)
+	}
+	got, found, err := c.DHTGetRaw(ctx, "musicnet:test-raw")
+	if err != nil || !found || string(got) != "value-1" {
+		t.Fatalf("DHTGetRaw: got=%q found=%v err=%v", got, found, err)
 	}
 }

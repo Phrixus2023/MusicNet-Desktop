@@ -58,6 +58,8 @@ type Client struct {
 	Runtime     RuntimeInfo
 	BaseURL     string
 	HTTP        *http.Client
+	// LaunchedPID 非 0 表示该宿主是由本进程 EnsureLocal 拉起的侧车。
+	LaunchedPID int
 }
 
 type healthResp struct {
