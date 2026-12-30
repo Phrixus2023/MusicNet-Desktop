@@ -2,15 +2,18 @@
 package core
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"musicnet/internal/artist"
 	"musicnet/internal/cache"
 	"musicnet/internal/config"
 	"musicnet/internal/devicesync"
+	"musicnet/internal/hostcore"
 	"musicnet/internal/library"
 	"musicnet/internal/p2p"
 	"musicnet/internal/server"
@@ -33,7 +36,10 @@ type Options struct {
 	RelayOnly bool
 	// AdvertiseAddr 是写进本机见面卡的固定可达地址（公网种子使用）。
 	AdvertiseAddr string
-	Logf          func(format string, args ...any)
+	// HostRuntime 指定统一 Yao-Core 宿主的 runtime.json；空则按
+	// YAO_RUNTIME 环境变量、当前目录 runtime.json 顺序发现。
+	HostRuntime string
+	Logf        func(format string, args ...any)
 }
 
 // localPlaylistsFunc 把本机「我的列表」转换成可发布到 Yao 网络的共享歌单快照。
@@ -78,6 +84,7 @@ type App struct {
 	P2P        *p2p.Service
 	DeviceSync *devicesync.Service
 	Server     *server.Server
+	Host       *hostcore.Client
 }
 
 // Start 初始化数据目录、曲库、缓存、Yao 节点与 HTTP 服务。
@@ -155,6 +162,26 @@ func Start(o Options) (*App, error) {
 	artistSvc, err := artist.Open(o.DataDir, o.Logf)
 	if err != nil {
 		return nil, fmt.Errorf("初始化歌手主页缓存失败: %w", err)
+	}
+
+	// 统一 Yao-Core 宿主接入第一层：发现本机活宿主并声明应用。
+	// P2P/DHT 仍在过渡期使用本进程自带节点，后续逐项迁到宿主
+	// /api/host/v1/node/* 与 /dht/*（宿主不可达时保持原有独立模式）。
+	var host *hostcore.Client
+	if hc, herr := hostcore.Discover(context.Background(), o.HostRuntime); herr == nil {
+		host = hc
+		claim := hostcore.AppClaim{
+			ID: "musicnet", Ver: o.Version, Name: "MusicNet",
+			Tags: []string{"music", "p2p", "player"},
+		}
+		if derr := hc.Declare(context.Background(), claim); derr != nil {
+			o.Logf("[host] 发现统一宿主 %s，但应用声明失败: %v", hc.BaseURL, derr)
+		} else {
+			o.Logf("[host] 已接入统一 Yao-Core 宿主 %s（mode=%s node=%s）并声明 musicnet",
+				hc.BaseURL, hc.Runtime.Mode, shortNode(hc.Runtime.NodeID))
+		}
+	} else if strings.TrimSpace(o.HostRuntime) != "" || strings.TrimSpace(os.Getenv("YAO_RUNTIME")) != "" {
+		o.Logf("[host] 指定的统一宿主不可用，继续独立模式: %v", herr)
 	}
 
 	var p2pSvc *p2p.Service
@@ -268,13 +295,27 @@ func Start(o Options) (*App, error) {
 		P2P:        p2pSvc,
 		DeviceSync: syncSvc,
 		Server:     srv,
+		Host:       host,
 	}, nil
+}
+
+func shortNode(id string) string {
+	id = strings.TrimSpace(id)
+	if len(id) > 12 {
+		return id[:12] + "…"
+	}
+	return id
 }
 
 // Close 按逆序关闭组件。
 func (a *App) Close() {
 	if a == nil {
 		return
+	}
+	if a.Host != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_ = a.Host.Withdraw(ctx, "musicnet")
+		cancel()
 	}
 	if a.DeviceSync != nil {
 		a.DeviceSync.Close()

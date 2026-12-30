@@ -39,6 +39,7 @@ func main() {
 	noOpen := flag.Bool("no-open", false, "浏览器模式启动本地服务但不自动打开浏览器（测试/调试用）")
 	installGuide := flag.Bool("install-guide", false, "启动后打开桌面应用（PWA）安装引导窗口")
 	udpPort := flag.Int("udp-port", 0, "Yao 节点 UDP 端口（0=随机）")
+	yaoRuntime := flag.String("yao-runtime", "", "统一 Yao-Core 宿主的 runtime.json 路径（空=按 YAO_RUNTIME 环境变量、当前目录 runtime.json 发现）")
 	name := flag.String("name", "", "节点显示名（写进见面卡，默认取主机名）")
 	noMDNS := flag.Bool("no-mdns", false, "关闭局域网 mDNS 自发现")
 	discoveryURL := flag.String("discovery-url", "", "公网发现服务器地址（如 https://musicnet.example.com；也可用环境变量 MUSICNET_DISCOVERY_URL 或设置文件）")
@@ -114,6 +115,7 @@ func main() {
 		DiscoverySTUN: *discoverySTUN,
 		RelayOnly:     *seed && *seedRelay,
 		AdvertiseAddr: advertiseAddr,
+		HostRuntime:   *yaoRuntime,
 		Logf:          log.Printf,
 	}
 
