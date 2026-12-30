@@ -75,8 +75,8 @@ func (b *DesktopBridge) SetMiniMode(on bool) {
 			b.mu.Unlock()
 		}
 		wailsruntime.WindowSetMaxSize(ctx, 0, 0)
-		wailsruntime.WindowSetMinSize(ctx, 360, 150)
-		wailsruntime.WindowSetSize(ctx, 560, 208)
+		wailsruntime.WindowSetMinSize(ctx, 360, 120)
+		wailsruntime.WindowSetSize(ctx, 520, 136)
 		wailsruntime.WindowSetAlwaysOnTop(ctx, true)
 		return
 	}
