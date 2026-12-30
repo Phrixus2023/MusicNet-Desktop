@@ -1944,3 +1944,23 @@ body.desktop:not([data-skin="smooth"]):not([data-skin="light"]) #app {
 body.win-maximized[data-skin="smooth"] #app,
 body.win-maximized[data-skin="light"] #app,
 body.win-maximized:not([data-skin="smooth"]):not([data-skin="light"]) #app { border-radius: 0; }
+
+/* 离线歌单与节点健康诊断 */
+.offline-task-card { padding: 14px 16px; }
+.offline-task-card .cache-task-line + .cache-bar { margin-top: 8px; }
+.offline-task-card .cache-bar + .cache-task-line { margin-top: 8px; }
+.offline-task-actions { display: inline-flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.health-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.health-head h3 { margin: 0; }
+.health-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; }
+.health-pill.ok { color: #3ddc97; background: rgba(61, 220, 151, .14); }
+.health-pill.warn { color: #f5b942; background: rgba(245, 185, 66, .15); }
+.health-pill.error { color: #ff7b88; background: rgba(255, 107, 122, .16); }
+.health-list { display: grid; gap: 8px; margin-top: 12px; }
+.health-row { display: flex; gap: 10px; align-items: flex-start; padding: 9px 11px; border: 1px solid var(--line-soft); border-radius: var(--radius-sm); background: var(--bg2); }
+.health-dot { flex: none; width: 8px; height: 8px; margin-top: 6px; border-radius: 50%; background: #8c94aa; }
+.health-row.ok .health-dot { background: #3ddc97; }
+.health-row.warn .health-dot { background: #f5b942; }
+.health-row.error .health-dot { background: #ff6b7a; }
+.health-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.health-detail { margin-top: 2px; font-size: 12.5px; line-height: 1.55; color: var(--sub); word-break: break-word; }

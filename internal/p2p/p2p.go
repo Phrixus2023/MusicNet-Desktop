@@ -226,6 +226,10 @@ type Status struct {
 	DiscoveryLastAt  int64  `json:"discovery_last_at,omitempty"`
 	DiscoveryError   string `json:"discovery_error,omitempty"`
 	PublicAddr       string `json:"public_addr,omitempty"`
+	// 中继报到状态（发现服务器同时提供 STUN/中继时）。
+	DiscoveryRelayAddr  string `json:"discovery_relay_addr,omitempty"`
+	DiscoveryRelayAt    int64  `json:"discovery_relay_at,omitempty"`
+	DiscoveryRelayError string `json:"discovery_relay_error,omitempty"`
 	// 做种限速与时段状态（详见 seedcontrol.go）。
 	SeedUploadLimitKB   int    `json:"seed_upload_limit_kb"`
 	SeedScheduleEnabled bool   `json:"seed_schedule_enabled"`
@@ -828,6 +832,13 @@ func (s *Service) Status() Status {
 	st.DiscoveryLastAt = lastAt
 	st.DiscoveryError = errMsg
 	st.PublicAddr = publicAddr
+	s.discMu.Lock()
+	st.DiscoveryRelayAddr = s.discRelayAddr
+	if s.discRelayAt > 0 {
+		st.DiscoveryRelayAt = s.discRelayAt
+		st.DiscoveryRelayError = s.discRelayErr
+	}
+	s.discMu.Unlock()
 	limitKB, schedEnabled, schedStart, schedEnd, _, _ := s.seedControlState()
 	st.SeedUploadLimitKB = limitKB
 	st.SeedScheduleEnabled = schedEnabled

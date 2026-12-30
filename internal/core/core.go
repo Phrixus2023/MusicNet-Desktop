@@ -256,6 +256,8 @@ func Start(o Options) (*App, error) {
 	srv.StartStartupScan()
 	// 动态后台预热：启动后提前拉取/合并收藏相关歌手的动态，打开「动态」页时直接命中缓存。
 	srv.StartActivityFeedWarm()
+	// 启动后自动续传之前保存的离线歌单（延迟执行，不阻塞启动）。
+	srv.StartOfflineResume()
 
 	return &App{
 		DataDir:    o.DataDir,

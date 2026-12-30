@@ -96,6 +96,11 @@ CREATE TABLE IF NOT EXISTS sync_tombstones (
 	deleted_at INTEGER NOT NULL,
 	PRIMARY KEY (entity, key)
 );
+CREATE TABLE IF NOT EXISTS offline_playlists (
+	playlist_key TEXT PRIMARY KEY,
+	kind TEXT NOT NULL,
+	created_at INTEGER NOT NULL
+);
 `
 
 // Open 打开（或创建）数据库。
@@ -443,13 +448,15 @@ func (l *Library) ClearHistory() error {
 }
 
 // ProtectedTrackKeys 返回自动清理缓存时不应淘汰的曲目键集合：
-// 收藏歌曲、收藏歌单曲目、我的歌单曲目以及最近 50 条播放历史。
+// 收藏歌曲、收藏歌单曲目、我的歌单曲目、离线歌单曲目以及最近 50 条播放历史。
 func (l *Library) ProtectedTrackKeys() map[string]bool {
 	out := map[string]bool{}
 	queries := []string{
 		`SELECT track_key FROM favorites`,
 		`SELECT track_key FROM list_items`,
 		`SELECT pi.track_key FROM playlist_items pi JOIN playlist_favorites pf ON pf.playlist_key = pi.playlist_key`,
+		`SELECT li.track_key FROM list_items li JOIN offline_playlists o ON o.playlist_key = li.list_key AND o.kind = 'list'`,
+		`SELECT pi.track_key FROM playlist_items pi JOIN offline_playlists o ON o.playlist_key = pi.playlist_key AND o.kind != 'list'`,
 		`SELECT track_key FROM history ORDER BY id DESC LIMIT 50`,
 	}
 	for _, q := range queries {
@@ -466,6 +473,56 @@ func (l *Library) ProtectedTrackKeys() map[string]bool {
 		rows.Close()
 	}
 	return out
+}
+
+// OfflinePlaylist 是一条被标记为离线保存的歌单记录。
+type OfflinePlaylist struct {
+	Key       string `json:"key"`
+	Kind      string `json:"kind"` // list=我的歌单，playlist=在线歌单/专辑
+	CreatedAt int64  `json:"created_at"`
+}
+
+// SetOfflinePlaylist 添加或移除离线歌单标记。
+func (l *Library) SetOfflinePlaylist(key, kind string, offline bool) error {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return errors.New("缺少歌单 key")
+	}
+	if !offline {
+		_, err := l.db.Exec(`DELETE FROM offline_playlists WHERE playlist_key = ?`, key)
+		return err
+	}
+	if kind != "list" {
+		kind = "playlist"
+	}
+	_, err := l.db.Exec(`INSERT INTO offline_playlists (playlist_key, kind, created_at) VALUES (?, ?, ?)
+ON CONFLICT(playlist_key) DO UPDATE SET kind=excluded.kind`, key, kind, time.Now().UnixMilli())
+	return err
+}
+
+// OfflinePlaylists 返回全部离线歌单记录（按添加时间正序）。
+func (l *Library) OfflinePlaylists() []OfflinePlaylist {
+	rows, err := l.db.Query(`SELECT playlist_key, kind, created_at FROM offline_playlists ORDER BY created_at ASC, playlist_key ASC`)
+	if err != nil {
+		return []OfflinePlaylist{}
+	}
+	defer rows.Close()
+	out := []OfflinePlaylist{}
+	for rows.Next() {
+		var o OfflinePlaylist
+		if rows.Scan(&o.Key, &o.Kind, &o.CreatedAt) == nil {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// OfflinePlaylistTracks 返回某个离线歌单包含的曲目（按歌单顺序）。
+func (l *Library) OfflinePlaylistTracks(o OfflinePlaylist) []model.Track {
+	if o.Kind == "list" {
+		return l.ListItems(o.Key)
+	}
+	return l.PlaylistItems(o.Key)
 }
 
 // ---------- 曲目 → 缓存 ----------
@@ -654,6 +711,9 @@ func (l *Library) DeleteList(key string) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM lists WHERE key = ?`, key); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM offline_playlists WHERE playlist_key = ?`, key); err != nil {
 		return err
 	}
 	if existed > 0 {

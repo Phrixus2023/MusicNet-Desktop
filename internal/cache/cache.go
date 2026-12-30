@@ -91,6 +91,43 @@ type Store struct {
 	protect func() map[string]bool
 	// pins 记录当前正在播放 / 读取的音频哈希，自动淘汰时跳过。
 	pins map[string]int
+	// 运行期统计：播放准备的缓存查询命中/未命中，以及 LRU 自动/手动淘汰数量与释放字节。
+	hits         int64
+	misses       int64
+	evictions    int64
+	evictedBytes int64
+}
+
+// CacheCounters 是缓存运行期统计快照。
+type CacheCounters struct {
+	Hits         int64 `json:"hits"`
+	Misses       int64 `json:"misses"`
+	Evictions    int64 `json:"evictions"`
+	EvictedBytes int64 `json:"evicted_bytes"`
+}
+
+// RecordLookup 记录一次播放准备阶段的缓存命中/未命中。
+func (s *Store) RecordLookup(hit bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if hit {
+		s.hits++
+	} else {
+		s.misses++
+	}
+	s.mu.Unlock()
+}
+
+// Counters 返回缓存运行期统计。
+func (s *Store) Counters() CacheCounters {
+	if s == nil {
+		return CacheCounters{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return CacheCounters{Hits: s.hits, Misses: s.misses, Evictions: s.evictions, EvictedBytes: s.evictedBytes}
 }
 
 // Open 打开（或初始化）缓存目录。
@@ -623,6 +660,8 @@ func (s *Store) evictHashLocked(hash string) (removed int, freed int64, err erro
 		delete(s.cat.Tracks, key)
 	}
 	s.cat.UpdatedAt = time.Now().UnixMilli()
+	s.evictions++
+	s.evictedBytes += freed
 	return len(keys), freed, nil
 }
 

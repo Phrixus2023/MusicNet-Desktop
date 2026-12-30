@@ -30,6 +30,7 @@
     winRestore: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><rect x="4.5" y="8.5" width="11" height="11" rx="1.5"/><path d="M8.5 8.5V6.5a1.5 1.5 0 011.5-1.5h8a1.5 1.5 0 011.5 1.5v8a1.5 1.5 0 01-1.5 1.5h-2"/></svg>',
     winClose: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
     install: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16"/></svg>',
+    download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16"/></svg>',
   };
 
   const PLAY_MODES = {
@@ -77,7 +78,7 @@
     view: 'search', // search | playlist | lists | list | shared | radio | history | feed | p2p
     status: null,
     platforms: [],
-    settings: { quality: 'high', platform: 'netease', p2p_enabled: true, seeding: true, share_now_playing: true, language: SYSTEM_LANG, seed_upload_limit_kb: 0, seed_schedule_enabled: false, seed_schedule_start: '23:00', seed_schedule_end: '07:00' },
+    settings: { quality: 'high', platform: 'netease', p2p_enabled: true, seeding: true, share_now_playing: true, language: SYSTEM_LANG, seed_upload_limit_kb: 0, seed_schedule_enabled: false, seed_schedule_start: '00:00', seed_schedule_end: '00:00' },
     search: { q: '', platform: '', type: 'tracks', loading: false, error: '', tracks: [], playlists: [], searched: false, page: 1, pageSize: 20, hasMore: false },
     playlistView: null, // { key, playlist, tracks, loading, error }
     playlistFrom: null, // 打开歌单/专辑前所在的视图（决定返回按钮回哪里）
@@ -94,6 +95,8 @@
     history: [],
     feed: { data: null, loading: false, refreshing: false, streaming: false, abort: null, error: '', tab: 'all', newsLimit: 40, releaseLimit: 24, loadedAt: 0, seq: 0, warmTimer: null, warmPolls: 0, patchTimer: null },
     p2p: { status: null, peers: [], cardInput: '', error: '', contrib: null, connLog: [] },
+    health: null, // /api/p2p/health：节点健康诊断
+    offline: { playlists: {}, task: null, loading: false, timer: null, lastState: '' },
     runtime: null, // /api/runtime/status：进程资源与存储占用
     deviceSync: null, // /api/device-sync/status：自有设备同步状态
     heat: { data: null, map: {}, loading: false },
@@ -667,7 +670,7 @@
       ${coverHtml(p.cover || coverFromTracks(p.tracks), p.kind === 'album' ? '◉' : '♫')}
       <button class="icon-btn pl-fav ${p.favorite ? 'on' : ''}" data-act="fav-playlist" data-key="${esc(p.key)}" title="${favTitle}">${ICON.heart}</button>
       <div class="pl-name" title="${esc(p.name)}">${esc(p.name)}</div>
-      <div class="pl-sub">${esc(lead)}${p.track_count ? (lead ? ' · ' : '') + T('{n} 首', { n: p.track_count }) : ''}</div>
+      <div class="pl-sub">${esc(lead)}${p.track_count ? (lead ? ' · ' : '') + T('{n} 首', { n: p.track_count }) : ''}${offlineInfo(p.key) ? ' · ' + T('已离线') : ''}</div>
     </div>`;
   }
 
@@ -1009,7 +1012,9 @@
     const actions = `
       <div class="pl-actions">
         <button class="btn primary" data-act="play-playlist" ${pv.tracks.length ? '' : 'disabled'}>${ICON.play.replace('<svg', '<svg width="14" height="14"')} ${T('播放全部')}</button>
+        ${offlineActionBtn(p.key, 'playlist')}
         <button class="btn ${p.favorite ? 'on' : ''}" data-act="fav-playlist" data-key="${esc(p.key)}">${ICON.heart.replace('<svg', '<svg width="14" height="14"')} ${p.favorite ? T('已收藏{kind}', { kind: kindLabel }) : T('收藏{kind}', { kind: kindLabel })}</button>
+        ${offlineActionBtn(p.key, 'playlist')}
         <button class="btn" data-act="save-playlist-as-list" data-key="${esc(p.key)}" title="${T('把整张{kind}的歌存进「我的歌单」', { kind: kindLabel })}">${ICON.plus.replace('<svg', '<svg width="14" height="14"')} ${isAlbum ? T('专辑收藏为歌单') : T('收藏为歌单')}</button>
         <button class="btn ghost" data-act="refresh-playlist">${T('刷新{kind}', { kind: kindLabel })}</button>
       </div>`;
@@ -1039,7 +1044,7 @@
     return `<div class="pl-card" data-act="open-list" data-key="${esc(p.key)}">
       ${coverHtml(p.cover || coverFromTracks(p.tracks), '☰')}
       <div class="pl-name" title="${esc(p.name)}">${esc(p.name)}</div>
-      <div class="pl-sub">${T('{n} 首', { n: p.track_count || 0 })}${p.source_key ? ' · ' + T('来自歌单') : ''}</div>
+      <div class="pl-sub">${T('{n} 首', { n: p.track_count || 0 })}${p.source_key ? ' · ' + T('来自歌单') : ''}${offlineInfo(p.key) ? ' · ' + T('已离线') : ''}</div>
     </div>`;
   }
 
@@ -1082,6 +1087,7 @@
           </div>
         </div>
       </div>
+      ${offlineTaskCardHtml()}
       ${loadingFirst && !L.items.length && !F.tracks.length && !F.playlists.length ? `<div class="view-body"><div class="empty">${T('读取中…')}</div></div>` : `<div class="view-body">
         <section class="list-sec">
           <div class="sec-head"><h3 title="${T('你的歌单会自动发布到 Yao 网络，在线节点可在「共享歌单」里搜索到')}">${T('我的歌单')}</h3><span class="muted">${T('{n} 个', { n: L.items.length })}</span></div>
@@ -1113,6 +1119,7 @@
     const actions = `
       <div class="pl-actions">
         <button class="btn primary" data-act="play-list" ${lv.tracks.length ? '' : 'disabled'}>${ICON.play.replace('<svg', '<svg width="14" height="14"')} ${T('播放全部')}</button>
+        ${offlineActionBtn(p.key, 'list')}
         <button class="btn" data-act="rename-list" data-key="${esc(p.key)}">${T('重命名')}</button>
         <button class="btn ghost" data-act="delete-list" data-key="${esc(p.key)}">${T('删除歌单')}</button>
       </div>`;
@@ -2071,6 +2078,30 @@
     </div>`;
   }
 
+  function healthCardHtml() {
+    const h = S.health;
+    if (!h) return `<section class="card health-card"><h3>${T('健康诊断')}</h3><div class="empty">${T('正在检查节点状态…')}</div></section>`;
+    const overallLabel = { ok: T('正常'), warn: T('有提示'), error: T('需处理') }[h.overall] || h.overall;
+    const rows = (h.checks || []).map((c) => {
+      const levelLabel = { ok: T('正常'), warn: T('提示'), error: T('异常'), info: T('信息') }[c.level] || c.level;
+      return `<div class="health-row ${esc(c.level)}" title="${esc(levelLabel)}">
+        <span class="health-dot"></span>
+        <div class="health-text">
+          <div class="health-title">${esc(T(c.title))}</div>
+          <div class="health-detail">${esc(T(c.detail))}</div>
+        </div>
+      </div>`;
+    }).join('');
+    return `<section class="card health-card">
+      <div class="health-head">
+        <h3>${T('健康诊断')} <span class="health-pill ${esc(h.overall)}">${esc(overallLabel)}</span></h3>
+        <button class="btn sm" data-act="health-refresh">${T('重新检查')}</button>
+      </div>
+      <p class="hint">${esc(T(h.summary))}</p>
+      <div class="health-list">${rows}</div>
+    </section>`;
+  }
+
   function tplP2P() {
     const st = S.p2p.status;
     const peers = S.p2p.peers || [];
@@ -2083,6 +2114,7 @@
           ${runtimeCardHtml()}
           ${deviceSyncCardHtml()}
           ${cacheCardHtml()}
+          ${healthCardHtml()}
         </div>`;
     }
     const qualityOptions = QUALITY_OPTS.map(([v, label]) => ({ value: v, label: T(label) }));
@@ -2133,6 +2165,7 @@
             <p class="hint">${T('把这张卡发给另一台装有 MusicNet 的电脑，对方在下方「添加节点」粘贴即可连接；同一局域网内的设备还会通过 mDNS 自动互相发现。')}</p>
           </section>
         </div>
+        ${healthCardHtml()}
         ${runtimeCardHtml()}
         ${deviceSyncCardHtml()}
         ${cacheCardHtml()}
@@ -3930,6 +3963,7 @@
       }
     }
     if (S.view === 'playlist') renderView();
+    loadOffline();
   }
 
   // 点击曲目行的专辑名：按「专辑名 + 歌手」查找专辑并打开专辑页。
@@ -4453,6 +4487,7 @@
       }
     }
     if (S.view === 'list') renderView();
+    loadOffline();
   }
 
   async function savePlaylistAsList(pk) {
@@ -4463,6 +4498,122 @@
       await refreshListsQuiet();
       openList(r.list.key);
     } catch (e) { toast(e.message); }
+  }
+
+  // ---------- 离线歌单 ----------
+
+  function offlineInfo(key) {
+    return (S.offline.playlists && S.offline.playlists[key]) || null;
+  }
+
+  function applyOfflineReport(r) {
+    const next = {};
+    for (const p of ((r && r.playlists) || [])) next[p.key] = p;
+    S.offline.playlists = next;
+    S.offline.task = (r && r.task) || null;
+    S.offline.lastState = S.offline.task ? S.offline.task.state : '';
+  }
+
+  function renderOfflineIfVisible() {
+    if (S.view !== 'lists' && S.view !== 'playlist' && S.view !== 'list') return;
+    const ae = document.activeElement;
+    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return;
+    renderViewKeepScroll();
+  }
+
+  function scheduleOfflinePoll() {
+    clearTimeout(S.offline.timer);
+    const t = S.offline.task;
+    if (!t) return;
+    const active = t.state === 'running' || (t.state === 'paused' && t.current_key);
+    if (!active) return;
+    S.offline.timer = setTimeout(() => {
+      if (document.hidden) { scheduleOfflinePoll(); return; }
+      loadOffline();
+    }, 1200);
+  }
+
+  async function refreshOfflineViews() {
+    if (S.view === 'lists') { loadLists(); loadFavorites(); }
+    else if (S.view === 'playlist' && S.playlistView && S.playlistView.key) openPlaylist(S.playlistView.key, false);
+    else if (S.view === 'list' && S.listView && S.listView.key) openList(S.listView.key);
+  }
+
+  async function loadOffline() {
+    if (S.offline.loading) return;
+    S.offline.loading = true;
+    const prevState = S.offline.task ? S.offline.task.state : '';
+    try {
+      const r = await api('GET', '/api/offline/status');
+      applyOfflineReport(r);
+    } catch (_) { /* 离线状态是增强信息，失败不阻塞歌单页 */ }
+    S.offline.loading = false;
+    const state = S.offline.task ? S.offline.task.state : '';
+    if (prevState === 'running' && state !== 'running') refreshOfflineViews();
+    renderOfflineIfVisible();
+    scheduleOfflinePoll();
+  }
+
+  async function toggleOffline(key, kind) {
+    if (!key) return;
+    const offline = !offlineInfo(key);
+    try {
+      const r = await api('POST', '/api/offline/toggle', { key, kind: kind || 'playlist', offline });
+      applyOfflineReport(r);
+      toast(offline ? T('已加入离线歌单，后台开始准备歌曲') : T('已取消离线保存'));
+      renderOfflineIfVisible();
+      scheduleOfflinePoll();
+    } catch (e) { toast(e.message); }
+  }
+
+  async function offlineControl(action) {
+    try {
+      const r = await api('POST', '/api/offline/control', { action });
+      applyOfflineReport(r);
+      if (action === 'pause') toast(T('已暂停离线下载（当前歌曲完成后停止）'));
+      else if (action === 'resume') toast(T('继续离线下载'));
+      else if (action === 'retry') toast(T('正在重试失败的歌曲'));
+      renderOfflineIfVisible();
+      scheduleOfflinePoll();
+    } catch (e) { toast(e.message); }
+  }
+
+  function offlineTaskCardHtml() {
+    const t = S.offline.task;
+    if (!t || (!t.total && t.state === 'idle')) return '';
+    const stateLabel = {
+      running: T('正在后台离线下载'),
+      paused: T('已暂停'),
+      done: t.failed > 0 ? T('部分歌曲离线失败') : T('离线歌曲已全部就绪'),
+      idle: T('暂无离线任务'),
+    }[t.state] || t.state;
+    const pct = t.total ? Math.max(0, Math.min(100, Math.round(t.cached * 100 / t.total))) : 0;
+    let cur = '';
+    if (t.current_key && t.state === 'running') {
+      const p = phaseText({ phase: t.current_phase, progress: t.current_progress });
+      cur = T('正在处理：{name}{artist} · {phase}', { name: t.current_name || t.current_key, artist: t.current_artist ? ' - ' + t.current_artist : '', phase: p });
+    }
+    const failed = t.failed > 0 ? T(' · {n} 首失败', { n: t.failed }) : '';
+    let btns = '';
+    if (t.state === 'running') btns += `<button class="btn sm" data-act="offline-pause">${T('暂停')}</button>`;
+    if (t.state === 'paused') btns += `<button class="btn sm primary" data-act="offline-resume">${T('继续')}</button>`;
+    if (t.failed > 0) btns += `<button class="btn sm" data-act="offline-retry">${T('重试失败歌曲')}</button>`;
+    return `<div class="card offline-task-card">
+      <div class="cache-task-line"><b>${T('离线歌单下载')}</b><span>${esc(stateLabel)}${esc(failed)}</span></div>
+      <div class="cache-bar"><i style="width:${pct}%"></i></div>
+      <div class="cache-task-line"><span>${T('已离线 {cached}/{total} 首', { cached: t.cached || 0, total: t.total || 0 })}</span><span class="offline-task-actions">${btns}</span></div>
+      ${cur ? `<div class="hint">${esc(cur)}</div>` : ''}
+      ${t.failed > 0 && t.last_error ? `<div class="hint">${esc(T('最近错误：{err}', { err: t.last_error }))}</div>` : ''}
+    </div>`;
+  }
+
+  function offlineActionBtn(key, kind) {
+    const oi = offlineInfo(key);
+    const label = oi
+      ? (oi.missing > 0 ? T('已离线 {cached}/{total} 首', { cached: oi.cached, total: oi.total }) : T('已离线'))
+      : T('离线保存');
+    const tip = oi ? T('已加入离线歌单，点击可取消离线保存') : T('把这{kind}的歌曲保存到本地，离线也能播放', { kind: kind === 'list' ? T('歌单') : T('歌单') });
+    return `<button class="btn ${oi ? 'on' : ''}" data-act="toggle-offline" data-key="${esc(key)}" data-kind="${esc(kind)}" title="${esc(tip)}">${ICON.download ? ICON.download.replace('<svg', '<svg width="14" height="14"') : ''} ${esc(label)}</button>`;
   }
 
   async function removeListItem(trackKey) {
@@ -4977,6 +5128,9 @@
       const sr = await api('GET', '/api/device-sync/status');
       S.deviceSync = sr.status || null;
     } catch (_) { /* 设备同步状态失败同样不影响节点页 */ }
+    try {
+      S.health = await api('GET', '/api/p2p/health');
+    } catch (_) { /* 健康诊断失败不影响节点页其它内容 */ }
     if (S.view === 'p2p') {
       const ae = document.activeElement;
       const typing = ae && (ae.id === 'peer-card' || ae.id === 'cache-dir-input' || ae.id === 'cache-lib-input' || ae.id === 'cache-limit-input' || ae.id === 'device-sync-key' || ae.id === 'seed-limit-input' || ae.id === 'seed-start-input' || ae.id === 'seed-end-input');
@@ -5477,6 +5631,18 @@
       case 'save-playlist-as-list':
         savePlaylistAsList(el.dataset.key);
         break;
+      case 'toggle-offline':
+        toggleOffline(el.dataset.key, el.dataset.kind || 'playlist');
+        break;
+      case 'offline-pause':
+        offlineControl('pause');
+        break;
+      case 'offline-resume':
+        offlineControl('resume');
+        break;
+      case 'offline-retry':
+        offlineControl('retry');
+        break;
       case 'new-list':
         openModal({ type: 'new-list', title: '新建歌单', name: '' });
         break;
@@ -5602,6 +5768,7 @@
         break;
       case 'copy-card': copyText(S.p2p.status ? S.p2p.status.card : ''); break;
       case 'runtime-refresh': loadP2P(); break;
+      case 'health-refresh': loadP2P(); break;
       case 'runtime-copy': {
         try {
           const r = await fetch('/api/runtime/diagnostic');
@@ -6295,7 +6462,7 @@
     S.sharedDetail = null;
     S.playlistFrom = null;
     renderView();
-    if (v === 'lists') { loadLists(); loadFavorites(); }
+    if (v === 'lists') { loadLists(); loadFavorites(); loadOffline(); }
     else if (v === 'shared') { loadShared(1, false); if (S.shared.tab === 'heat') loadHeat(false); else if (S.shared.tab === 'now') loadNowPlaying(false); }
     else if (v === 'radio') loadRadio();
     else if (v === 'history') loadHistory();

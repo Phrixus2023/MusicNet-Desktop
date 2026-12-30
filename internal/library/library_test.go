@@ -132,3 +132,71 @@ func TestProtectedTrackKeysIncludesFavoritesListsPlaylistsAndHistory(t *testing.
 		t.Fatalf("unexpected protected key: %+v", protected)
 	}
 }
+
+func TestOfflinePlaylistsPersistAndProtectTracks(t *testing.T) {
+	lib, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer lib.Close()
+	tracks := []model.Track{
+		{Key: "t:offlist", Source: "netease", ID: "11", Name: "离线我的歌单"},
+		{Key: "t:offpl", Source: "netease", ID: "12", Name: "离线收藏歌单"},
+		{Key: "t:normal", Source: "netease", ID: "13", Name: "普通"},
+	}
+	if err := lib.UpsertTracks(tracks); err != nil {
+		t.Fatalf("UpsertTracks: %v", err)
+	}
+	list, err := lib.CreateList("离线列表", "", "", []model.Track{tracks[0]})
+	if err != nil {
+		t.Fatalf("CreateList: %v", err)
+	}
+	pl := model.Playlist{Key: "netease:pl:off", Source: "netease", ID: "off", Name: "离线歌单"}
+	if err := lib.UpsertPlaylists([]model.Playlist{pl}); err != nil {
+		t.Fatalf("UpsertPlaylists: %v", err)
+	}
+	if err := lib.ReplacePlaylistItems(pl.Key, []model.Track{tracks[1]}); err != nil {
+		t.Fatalf("ReplacePlaylistItems: %v", err)
+	}
+	if err := lib.SetOfflinePlaylist(list.Key, "list", true); err != nil {
+		t.Fatalf("SetOfflinePlaylist list: %v", err)
+	}
+	if err := lib.SetOfflinePlaylist(pl.Key, "playlist", true); err != nil {
+		t.Fatalf("SetOfflinePlaylist playlist: %v", err)
+	}
+	offs := lib.OfflinePlaylists()
+	if len(offs) != 2 {
+		t.Fatalf("OfflinePlaylists = %+v, want 2", offs)
+	}
+	protected := lib.ProtectedTrackKeys()
+	if !protected["t:offlist"] || !protected["t:offpl"] {
+		t.Fatalf("offline tracks not protected: %+v", protected)
+	}
+	if protected["t:normal"] {
+		t.Fatalf("normal track unexpectedly protected: %+v", protected)
+	}
+	if got := lib.OfflinePlaylistTracks(offs[0]); len(got) != 1 || got[0].Key != "t:offlist" {
+		t.Fatalf("offline list tracks = %+v", got)
+	}
+	if err := lib.SetOfflinePlaylist(pl.Key, "playlist", false); err != nil {
+		t.Fatalf("remove offline playlist: %v", err)
+	}
+	if lib.ProtectedTrackKeys()["t:offpl"] {
+		t.Fatalf("removed offline playlist still protected")
+	}
+	if err := lib.SetOfflinePlaylist(pl.Key, "playlist", true); err != nil {
+		t.Fatalf("re-add offline playlist: %v", err)
+	}
+	// 删除列表时也应清理离线标记。
+	if err := lib.SetOfflinePlaylist(list.Key, "list", true); err != nil {
+		t.Fatalf("re-add offline list: %v", err)
+	}
+	if err := lib.DeleteList(list.Key); err != nil {
+		t.Fatalf("DeleteList: %v", err)
+	}
+	for _, o := range lib.OfflinePlaylists() {
+		if o.Key == list.Key {
+			t.Fatalf("offline record left after DeleteList: %+v", o)
+		}
+	}
+}

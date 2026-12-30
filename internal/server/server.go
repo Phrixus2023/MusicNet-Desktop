@@ -58,6 +58,14 @@ type Server struct {
 	cacheMu     sync.Mutex
 	cacheTask   *cacheTask
 	cacheCancel context.CancelFunc
+	offline     *offlineManager
+
+	// 运行期下载统计（用于节点健康诊断，按本地日期重置）。
+	statMu            sync.Mutex
+	statDay           string
+	statDownloadBytes int64
+	statP2PBytes      int64
+	statOnlineBytes   int64
 
 	// 动态汇总后台预热与在线节点互通状态。
 	feedBuildMu    sync.Mutex
@@ -84,6 +92,7 @@ func New(d Deps) *Server {
 		client:     &http.Client{Timeout: 180 * time.Second},
 		feedWarmCh: make(chan struct{}, 1),
 	}
+	s.offline = newOfflineManager(s)
 	s.routes()
 	return s
 }
@@ -130,6 +139,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/history", s.handleClearHistory)
 	s.mux.HandleFunc("POST /api/prepare", s.handlePrepare)
 	s.mux.HandleFunc("GET /api/prepare/{id}", s.handlePrepareStatus)
+	s.mux.HandleFunc("GET /api/offline/status", s.handleOfflineStatus)
+	s.mux.HandleFunc("POST /api/offline/toggle", s.handleOfflineToggle)
+	s.mux.HandleFunc("POST /api/offline/control", s.handleOfflineControl)
 	s.mux.HandleFunc("GET /api/stream/{id}", s.handleStream)
 	s.mux.HandleFunc("GET /api/audio/{hash}", s.handleAudio)
 	s.mux.HandleFunc("GET /api/cache", s.handleCacheList)
@@ -140,6 +152,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/cache/libraries/remove", s.handleCacheLibraryRemove)
 	s.mux.HandleFunc("POST /api/cache/remove", s.handleCacheRemove)
 	s.mux.HandleFunc("GET /api/p2p/status", s.handleP2PStatus)
+	s.mux.HandleFunc("GET /api/p2p/health", s.handleP2PHealth)
 	s.mux.HandleFunc("GET /api/device-sync/status", s.handleDeviceSyncStatus)
 	s.mux.HandleFunc("POST /api/device-sync/sync", s.handleDeviceSyncNow)
 	s.mux.HandleFunc("POST /api/device-sync/regenerate", s.handleDeviceSyncRegenerate)
@@ -500,6 +513,7 @@ func (s *Server) handlePlaylist(w http.ResponseWriter, r *http.Request) {
 			}
 			s.d.Lib.FillPlaylistCover(&pl)
 			tracks = s.d.Lib.PlaylistItems(key)
+			s.kickOffline()
 		}
 	}
 	s.decorateTracks(tracks)
@@ -585,6 +599,7 @@ func (s *Server) publishPlaylists() {
 		s.d.DeviceSync.NotifyLocalChange()
 	}
 	s.WarmActivityFeedAsync()
+	s.kickOffline()
 }
 
 // handleCreateList 新建列表：
@@ -928,11 +943,13 @@ func (s *Server) runPrepare(job *Job, track model.Track, quality string) {
 
 	// 1) 本地缓存命中。
 	if meta, ok := s.d.Cache.Available(track.Key); ok {
+		s.d.Cache.RecordLookup(true)
 		job.setPhase("cache_check", 30)
 		_ = s.d.Lib.SetTrackCache(track.Key, meta.Hash, quality)
 		job.finish("cache", meta.Hash, meta.Ext, "", "")
 		return
 	}
+	s.d.Cache.RecordLookup(false)
 
 	// 1b) 本机已缓存其它音源的同曲：直接复用同一份音频（内容寻址天然去重），按当前曲目键登记。
 	if meta, ok := s.d.Cache.FindSameRecording(track.Name, track.Artist, track.Album, track.Duration, track.Key); ok {
@@ -1010,6 +1027,7 @@ func (s *Server) runPrepare(job *Job, track model.Track, quality string) {
 			meta, aerr := s.d.Cache.Add(res.Data, cm)
 			if aerr == nil {
 				_ = s.d.Lib.SetTrackCache(track.Key, meta.Hash, cm.Quality)
+				s.noteDownload("p2p", meta.Size)
 				s.d.P2P.PublishAsync() // 取到即做种：更新并重新发布目录
 				if res.CrossSource {
 					job.set(func(j *Job) {
@@ -1053,6 +1071,7 @@ func (s *Server) runPrepare(job *Job, track model.Track, quality string) {
 		return
 	}
 	_ = s.d.Lib.SetTrackCache(track.Key, meta.Hash, quality)
+	s.noteDownload("online", meta.Size)
 	if s.d.P2P != nil {
 		s.d.P2P.PublishAsync()
 	}

@@ -50,7 +50,14 @@ type Contribution struct {
 	TotalPoints int           `json:"total_points"`
 	Recent      []ServeRecord `json:"recent"`
 	Rule        string        `json:"rule"`
+	// 当日做种上传统计（本地日期 YYYY-MM-DD，跨天自动清零）。
+	TodayDay    string `json:"today_day,omitempty"`
+	TodayCalls  int    `json:"today_calls"`
+	TodayBytes  int64  `json:"today_bytes"`
+	TodayPoints int    `json:"today_points"`
 }
+
+func contributionDay(now time.Time) string { return now.Format("2006-01-02") }
 
 type contribFile struct {
 	Version     int           `json:"version"`
@@ -59,6 +66,11 @@ type contribFile struct {
 	TotalBytes  int64         `json:"total_bytes"`
 	TotalPoints int           `json:"total_points"`
 	Records     []ServeRecord `json:"records"`
+	// 当日统计随贡献文件落盘，跨天后首次写入时清零。
+	TodayDay    string `json:"today_day,omitempty"`
+	TodayCalls  int    `json:"today_calls"`
+	TodayBytes  int64  `json:"today_bytes"`
+	TodayPoints int    `json:"today_points"`
 }
 
 type pendingServe struct {
@@ -98,6 +110,12 @@ func (s *Service) Contribution() Contribution {
 	out.TotalCalls = s.contribFile.TotalCalls
 	out.TotalBytes = s.contribFile.TotalBytes
 	out.TotalPoints = s.contribFile.TotalPoints
+	if s.contribFile.TodayDay == contributionDay(time.Now()) {
+		out.TodayDay = s.contribFile.TodayDay
+		out.TodayCalls = s.contribFile.TodayCalls
+		out.TodayBytes = s.contribFile.TodayBytes
+		out.TodayPoints = s.contribFile.TodayPoints
+	}
 	n := len(s.contribFile.Records)
 	if n > contribDisplayN {
 		n = contribDisplayN
@@ -223,6 +241,16 @@ func (s *Service) flushPendingServes() {
 		s.contribFile.TotalCalls++
 		s.contribFile.TotalBytes += rec.Bytes
 		s.contribFile.TotalPoints += rec.Points
+		day := contributionDay(time.UnixMilli(rec.At))
+		if s.contribFile.TodayDay != day {
+			s.contribFile.TodayDay = day
+			s.contribFile.TodayCalls = 0
+			s.contribFile.TodayBytes = 0
+			s.contribFile.TodayPoints = 0
+		}
+		s.contribFile.TodayCalls++
+		s.contribFile.TodayBytes += rec.Bytes
+		s.contribFile.TodayPoints += rec.Points
 		addedRecs = append(addedRecs, rec)
 		added++
 	}
