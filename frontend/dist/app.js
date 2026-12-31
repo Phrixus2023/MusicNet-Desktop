@@ -116,6 +116,7 @@
     normEnabled: false, // 响度均衡（Web Audio 压缩器）
     fadeSec: 0, // 淡入淡出衔接秒数：0 关闭 / 3 / 5
     miniMode: false, // 迷你 / 桌面歌词模式（桌面端置顶小窗）
+    miniPinned: true, // 迷你窗口是否始终置顶
     positions: {}, // 每首曲目的续播进度（秒）
     pendingSeek: null, // { key, pos, applied } 准备完成后恢复播放位置
     prefetchKey: '', // 已提前预热的下一首曲目 key
@@ -2908,6 +2909,7 @@
     if (seekEl) updateSeekFill(seekEl);
     updatePlayerProgress();
     updateNowPlaying();
+    updateMiniFavUi();
     updateBarLyric();
     updateEqUi();
     if ((S.showLyric || S.miniMode) && !isRadio) ensureBarLyric();
@@ -3246,6 +3248,49 @@
     try { audio.volume = v; } catch (_) { /* ignore */ }
   }
 
+  let miniVolOsdTimer = 0;
+  function updateMuteBtn() {
+    const b = $('#p-mute');
+    if (b) b.innerHTML = (audio.muted || audio.volume === 0) ? ICON.mute : ICON.vol;
+  }
+  function showMiniVolumeOsd() {
+    const osd = $('#mini-vol-osd');
+    if (!osd) return;
+    const val = Math.round(baseVolume * 100);
+    const fill = $('#mini-vol-fill');
+    if (fill) fill.style.width = val + '%';
+    const num = $('#mini-vol-val');
+    if (num) num.textContent = val + '%';
+    osd.hidden = false;
+    if (miniVolOsdTimer) clearTimeout(miniVolOsdTimer);
+    miniVolOsdTimer = setTimeout(() => { osd.hidden = true; miniVolOsdTimer = 0; }, 1400);
+  }
+  function setBaseVolume(v, opts = {}) {
+    baseVolume = Math.max(0, Math.min(1, Number(v) || 0));
+    const vol = $('#p-vol');
+    if (vol) vol.value = String(Math.round(baseVolume * 100));
+    audio.muted = false;
+    applyFadeVolume();
+    updateMuteBtn();
+    if (opts.osd) showMiniVolumeOsd();
+  }
+  function adjustVolume(delta, showOsd) {
+    setBaseVolume(Math.round((baseVolume * 100 + delta)) / 100, { osd: !!showOsd });
+  }
+  function togglePlayPause() {
+    if (S.prep.active) return;
+    if (S.current && S.current.kind === 'radio') {
+      if (audio.paused) resumeRadio(); else audio.pause();
+      return;
+    }
+    if (!S.current || !S.current.hash) {
+      if (S.queue.length) playTrack(S.queue[Math.max(0, S.queueIndex)], S.queue);
+      return;
+    }
+    if (audio.paused) audio.play().catch((e) => toast(T('播放失败：{msg}', { msg: (e.message || T('未知错误')) })));
+    else audio.pause();
+  }
+
   function fadeTo(target, ms, done) {
     if (fadeTimer) clearInterval(fadeTimer);
     const from = fadeFactor;
@@ -3533,9 +3578,66 @@
     if (S.showLyric) ensureBarLyric();
   }
 
+  function applyMiniPin() {
+    try {
+      const bridge = window.go && window.go.main && window.go.main.DesktopBridge;
+      if (bridge && typeof bridge.SetMiniPinned === 'function') {
+        const p = bridge.SetMiniPinned(!!S.miniPinned);
+        if (p && p.catch) p.catch(() => {});
+      }
+    } catch (_) { /* 浏览器模式无窗口置顶 */ }
+  }
+
+  function saveMiniGeometry() {
+    const rt = window.runtime;
+    if (!rt || typeof rt.WindowGetSize !== 'function') return;
+    try {
+      const sizeP = Promise.resolve(rt.WindowGetSize());
+      const posP = typeof rt.WindowGetPosition === 'function' ? Promise.resolve(rt.WindowGetPosition()).catch(() => null) : Promise.resolve(null);
+      Promise.all([sizeP, posP]).then(([sz, pos]) => {
+        if (!sz || !sz.w || !sz.h) return;
+        const g = { w: Math.round(sz.w), h: Math.round(sz.h) };
+        if (pos && Number.isFinite(Number(pos.x)) && Number.isFinite(Number(pos.y))) {
+          g.x = Math.round(pos.x);
+          g.y = Math.round(pos.y);
+        }
+        try { localStorage.setItem('musicnet.miniGeom', JSON.stringify(g)); } catch (_) { /* ignore */ }
+      }).catch(() => {});
+    } catch (_) { /* ignore */ }
+  }
+
+  function restoreMiniGeometry() {
+    let g = null;
+    try { g = JSON.parse(localStorage.getItem('musicnet.miniGeom') || 'null'); } catch (_) { g = null; }
+    if (!g) return;
+    const rt = window.runtime;
+    if (!rt) return;
+    const w = Math.max(360, Math.min(1200, Math.round(Number(g.w) || 520)));
+    const h = Math.max(120, Math.min(500, Math.round(Number(g.h) || 136)));
+    if (typeof rt.WindowSetSize === 'function') {
+      try {
+        const p = rt.WindowSetSize(w, h);
+        if (p && p.catch) p.catch(() => {});
+      } catch (_) { /* ignore */ }
+    }
+    const x = Number(g.x), y = Number(g.y);
+    if (Number.isFinite(x) && Number.isFinite(y) && typeof rt.WindowSetPosition === 'function') {
+      const maxX = Math.max(0, (window.screen.availWidth || 1920) - 120);
+      const maxY = Math.max(0, (window.screen.availHeight || 1080) - 80);
+      const cx = Math.max(0, Math.min(maxX, Math.round(x)));
+      const cy = Math.max(0, Math.min(maxY, Math.round(y)));
+      try {
+        const p = rt.WindowSetPosition(cx, cy);
+        if (p && p.catch) p.catch(() => {});
+      } catch (_) { /* ignore */ }
+    }
+  }
+
   function setMiniMode(on, persist = true) {
+    const wasMini = S.miniMode;
     S.miniMode = !!on;
     document.body.classList.toggle('mini-mode', S.miniMode);
+    if (wasMini && !S.miniMode) saveMiniGeometry();
     const btn = $('#p-mini');
     if (btn) {
       btn.classList.toggle('on', S.miniMode);
@@ -3544,14 +3646,25 @@
     if (persist) {
       try { localStorage.setItem('musicnet.miniMode', S.miniMode ? '1' : '0'); } catch (_) { /* ignore */ }
     }
+    let movePromise = null;
     try {
       const bridge = window.go && window.go.main && window.go.main.DesktopBridge;
       if (bridge && typeof bridge.SetMiniMode === 'function') {
-        const p = bridge.SetMiniMode(S.miniMode);
-        if (p && p.catch) p.catch(() => {});
+        movePromise = bridge.SetMiniMode(S.miniMode);
+        if (movePromise && movePromise.catch) movePromise.catch(() => {});
       }
     } catch (_) { /* 浏览器模式只切换界面布局 */ }
-    if (S.miniMode) ensureBarLyric();
+    if (S.miniMode) {
+      ensureBarLyric();
+      Promise.resolve(movePromise).then(() => {
+        if (!S.miniMode) return;
+        applyMiniPin();
+        restoreMiniGeometry();
+      }).catch(() => {});
+    } else {
+      const osd = $('#mini-vol-osd');
+      if (osd) osd.hidden = true;
+    }
     updateBarLyric();
   }
 
@@ -3574,11 +3687,18 @@
     }
     const el = $('#p-lyric');
     if (!el) return;
+    const nextEl = $('#p-lyric-next');
+    const hideNext = () => {
+      if (!nextEl) return;
+      if (!nextEl.hidden) nextEl.hidden = true;
+      if (nextEl.textContent) nextEl.textContent = '';
+    };
     const cur = S.current, tr = cur && cur.track;
     const hide = () => {
       if (!el.hidden) el.hidden = true;
       if (el.textContent) el.textContent = '';
       el.title = '';
+      hideNext();
     };
     if (!(S.showLyric || S.miniMode) || !tr || cur.kind === 'radio') { hide(); return; }
     const ly = S.lyric;
@@ -3588,16 +3708,28 @@
       const loadingTxt = T('歌词加载中…');
       if (el.textContent !== loadingTxt) el.textContent = loadingTxt;
       el.title = '';
+      hideNext();
       return;
     }
     if (ly.error || !ly.lines.length) { hide(); return; }
     const t = cur.hash && !S.prep.active ? (audio.currentTime || 0) : 0;
     const idx = lyricIndexAt(ly.lines, t);
-    const line = ly.lines[idx >= 0 ? idx : 0];
+    const curIdx = idx >= 0 ? idx : 0;
+    const line = ly.lines[curIdx];
     if (!line) { hide(); return; }
     if (el.hidden) el.hidden = false;
     if (el.textContent !== line.text) el.textContent = line.text;
     el.title = line.text;
+    if (nextEl) {
+      const nextLine = S.miniMode ? ly.lines[curIdx + 1] : null;
+      if (nextLine && nextLine.text) {
+        if (nextEl.hidden) nextEl.hidden = false;
+        if (nextEl.textContent !== nextLine.text) nextEl.textContent = nextLine.text;
+        nextEl.title = nextLine.text;
+      } else {
+        hideNext();
+      }
+    }
   }
 
   // ---------- 音效模式：Web Audio 10 段均衡器 ----------
@@ -4249,10 +4381,35 @@
     if (S.playlistView && S.playlistView.playlist && S.playlistView.playlist.key === key) S.playlistView.playlist.favorite = fav;
   }
 
+  function updateMiniFavUi() {
+    const btn = $('#p-mini-fav');
+    if (!btn) return;
+    const tr = S.current && S.current.track;
+    const on = !!(tr && tr.favorite);
+    btn.classList.toggle('on', on);
+    btn.disabled = !tr || !tr.key;
+    btn.title = on ? T('取消收藏当前歌曲') : T('收藏当前歌曲');
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  function toggleMiniFavorite() {
+    const tr = S.current && S.current.track;
+    if (!tr || !tr.key) { toast(T('当前没有播放歌曲')); return; }
+    toggleFavTrack(tr.key);
+  }
+
+  function toggleMiniPinned() {
+    S.miniPinned = !S.miniPinned;
+    try { localStorage.setItem('musicnet.miniPinned', S.miniPinned ? '1' : '0'); } catch (_) { /* ignore */ }
+    applyMiniPin();
+    toast(S.miniPinned ? T('迷你窗口已置顶') : T('迷你窗口已取消置顶'));
+  }
+
   async function toggleFavTrack(key) {
     try {
       const r = await api('POST', '/api/favorite', { type: 'track', key });
       patchTrackFavorite(key, r.favorite);
+      updateMiniFavUi();
       if (!r.favorite) {
         S.favorites.tracks = S.favorites.tracks.filter((t) => t.key !== key);
         if (S.queue && S.current && S.current.track && S.current.track.key === key) {
@@ -5390,6 +5547,22 @@
     placeCtxMenu($('#ctx-menu'), x, y);
   }
 
+  function showMiniMenu(x, y) {
+    const cur = S.current && S.current.track;
+    const has = !!(cur && cur.key);
+    const next = PLAY_MODE_ORDER[(PLAY_MODE_ORDER.indexOf(S.playMode || 'repeat') + 1) % PLAY_MODE_ORDER.length];
+    const items = [
+      { mact: 'mini-fav', label: (has && cur.favorite) ? T('取消收藏当前歌曲') : T('收藏当前歌曲') },
+      { mact: 'mini-mode', label: T('切换播放模式：{mode}', { mode: T(PLAY_MODES[next].label) }) },
+      { mact: 'mini-pin', label: S.miniPinned ? T('取消迷你窗口置顶') : T('迷你窗口置顶') },
+      { sep: true },
+      { mact: 'mini-exit', label: T('退出迷你模式') },
+    ];
+    S.menu = { ctx: 'mini' };
+    fillCtxMenu(items);
+    placeCtxMenu($('#ctx-menu'), x, y);
+  }
+
   function closeTrackMenu() {
     const el = $('#ctx-menu');
     if (el) el.hidden = true;
@@ -5403,7 +5576,15 @@
     closeTrackMenu();
     if (!m) return;
     const act = el.dataset.mact;
-    if (act === 'menu-play') {
+    if (act === 'mini-fav') {
+      toggleMiniFavorite();
+    } else if (act === 'mini-mode') {
+      cyclePlayMode();
+    } else if (act === 'mini-pin') {
+      toggleMiniPinned();
+    } else if (act === 'mini-exit') {
+      setMiniMode(false);
+    } else if (act === 'menu-play') {
       playFromContext(m.ctx, m.key);
     } else if (act === 'menu-now-node') {
       openNodeShared(m.node);
@@ -5448,7 +5629,9 @@
     window.addEventListener('scroll', () => { if (S.menu) closeTrackMenu(); }, true);
     window.addEventListener('resize', closeTrackMenu);
     window.addEventListener('blur', closeTrackMenu);
-    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.menu) closeTrackMenu(); });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && S.menu) { closeTrackMenu(); e.stopImmediatePropagation(); }
+    });
   }
 
   async function loadFavorites() {
@@ -6602,8 +6785,17 @@
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         closeLangMenu(); closeStyleMenu(); closeEqMenu(); closeAllDropdowns();
-        if (S.miniMode && !S.modal) setMiniMode(false);
+        if (S.miniMode && !S.modal && !S.menu) setMiniMode(false);
+        return;
       }
+      if (!S.miniMode || S.modal || S.menu) return;
+      const tag = ((e.target && e.target.tagName) || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (e.code === 'Space') { e.preventDefault(); togglePlayPause(); return; }
+      if (e.key === 'ArrowLeft') { e.preventDefault(); if (!e.repeat) prevTrack(); return; }
+      if (e.key === 'ArrowRight') { e.preventDefault(); if (!e.repeat) nextTrack(); return; }
+      if (e.ctrlKey && e.key === 'ArrowUp') { e.preventDefault(); adjustVolume(5, true); return; }
+      if (e.ctrlKey && e.key === 'ArrowDown') { e.preventDefault(); adjustVolume(-5, true); return; }
     });
     view.addEventListener('input', (e) => {
       if (e.target.id === 'peer-card') S.p2p.cardInput = e.target.value;
@@ -6711,8 +6903,37 @@
     if (miniExit) {
       miniExit.addEventListener('click', (e) => { e.stopPropagation(); setMiniMode(false); });
     }
+    const miniFav = $('#p-mini-fav');
+    if (miniFav) {
+      miniFav.innerHTML = ICON.heart;
+      miniFav.addEventListener('click', (e) => { e.stopPropagation(); toggleMiniFavorite(); });
+    }
+    const playerEl = $('.player');
+    if (playerEl) {
+      playerEl.addEventListener('wheel', (e) => {
+        if (!S.miniMode) return;
+        e.preventDefault();
+        adjustVolume(e.deltaY < 0 ? 5 : -5, true);
+      }, { passive: false });
+      playerEl.addEventListener('dblclick', (e) => {
+        if (!S.miniMode) return;
+        if (e.target.closest('button, input, #ctx-menu')) return;
+        setMiniMode(false);
+      });
+      playerEl.addEventListener('contextmenu', (e) => {
+        if (!S.miniMode) return;
+        e.preventDefault();
+        showMiniMenu(e.clientX, e.clientY);
+      });
+    }
     let savedMini = false;
-    try { savedMini = localStorage.getItem('musicnet.miniMode') === '1'; } catch (_) { /* ignore */ }
+    let savedMiniPinned = true;
+    try {
+      savedMini = localStorage.getItem('musicnet.miniMode') === '1';
+      savedMiniPinned = localStorage.getItem('musicnet.miniPinned') !== '0';
+    } catch (_) { /* ignore */ }
+    S.miniPinned = savedMiniPinned;
+    updateMiniFavUi();
     if (savedMini) setMiniMode(true, false);
     setupMediaSession();
     const eqMenu = $('#eq-menu');
@@ -6749,8 +6970,9 @@
     document.addEventListener('keydown', () => resumeEqAudio(), true);
     const nowBox = $('#p-now');
     if (nowBox) {
-      nowBox.addEventListener('click', openNowPlaying);
+      nowBox.addEventListener('click', () => { if (!S.miniMode) openNowPlaying(); });
       nowBox.addEventListener('keydown', (e) => {
+        if (S.miniMode) return;
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openNowPlaying(); }
       });
     }
@@ -6786,19 +7008,7 @@
       if (e.key === 'Escape' && S.np.open && !S.modal && !S.menu) closeNowPlaying();
     });
 
-    $('#p-play').addEventListener('click', () => {
-      if (S.prep.active) return;
-      if (S.current && S.current.kind === 'radio') {
-        if (audio.paused) resumeRadio(); else audio.pause();
-        return;
-      }
-      if (!S.current || !S.current.hash) {
-        if (S.queue.length) playTrack(S.queue[Math.max(0, S.queueIndex)], S.queue);
-        return;
-      }
-      if (audio.paused) audio.play().catch((e) => toast(T('播放失败：{msg}', { msg: (e.message || T('未知错误')) })));
-      else audio.pause();
-    });
+    $('#p-play').addEventListener('click', togglePlayPause);
     $('#p-next').addEventListener('click', () => nextTrack());
     $('#p-prev').addEventListener('click', () => prevTrack());
 
@@ -6819,14 +7029,11 @@
     if (S.normEnabled) { /* 音频图在首次播放时创建 */ }
     applyFadeVolume();
     vol.addEventListener('input', () => {
-      baseVolume = Number(vol.value) / 100 || 0;
-      applyFadeVolume();
-      audio.muted = false;
-      $('#p-mute').innerHTML = audio.volume === 0 ? ICON.mute : ICON.vol;
+      setBaseVolume(Number(vol.value) / 100, { osd: false });
     });
     $('#p-mute').addEventListener('click', () => {
       audio.muted = !audio.muted;
-      $('#p-mute').innerHTML = audio.muted || audio.volume === 0 ? ICON.mute : ICON.vol;
+      updateMuteBtn();
     });
 
     audio.addEventListener('play', () => {

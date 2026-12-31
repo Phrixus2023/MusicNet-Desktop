@@ -48,18 +48,25 @@
         <input type="range" id="p-seek" min="0" max="1000" step="1" value="0" disabled>
         <span id="p-dur">0:00</span>
       </div>
+      <div class="mini-vol-osd" id="mini-vol-osd" hidden aria-hidden="true">
+        <span data-i18n="音量">音量</span>
+        <span class="mini-vol-track"><i id="mini-vol-fill"></i></span>
+        <span id="mini-vol-val">80%</span>
+      </div>
       <div class="now" id="p-now" title="点击进入正在播放" data-i18n-title="点击进入正在播放" role="button">
         <div class="cover-wrap now-cover" id="p-cover"><div class="cover-ph">♪</div></div>
         <div class="now-meta">
           <div class="now-title" id="p-title" data-i18n="未在播放">未在播放</div>
           <div class="now-artist" id="p-artist" data-i18n="选择一首歌开始">选择一首歌开始</div>
           <div class="now-lyric" id="p-lyric" hidden></div>
+          <div class="now-lyric-next" id="p-lyric-next" hidden></div>
         </div>
         <span class="sm-wave" id="p-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
         <span class="badge origin" id="p-origin" hidden></span>
       </div>
       <div class="controls">
         <div class="ctrl-row">
+          <button id="p-mini-fav" class="icon-btn mini-only" type="button" title="收藏当前歌曲" data-i18n-title="收藏当前歌曲" aria-pressed="false"></button>
           <button id="p-prev" class="icon-btn" title="上一首" data-i18n-title="上一首"></button>
           <button id="p-play" class="play-btn" title="播放 / 暂停" data-i18n-title="播放 / 暂停"></button>
           <button id="p-next" class="icon-btn" title="下一首" data-i18n-title="下一首"></button>

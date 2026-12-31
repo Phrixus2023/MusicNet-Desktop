@@ -92,6 +92,15 @@ func (b *DesktopBridge) SetMiniMode(on bool) {
 	}
 }
 
+// SetMiniPinned 设置迷你窗口是否始终置顶（由前端偏好控制）。
+func (b *DesktopBridge) SetMiniPinned(on bool) {
+	ctx := b.context()
+	if ctx == nil {
+		return
+	}
+	wailsruntime.WindowSetAlwaysOnTop(ctx, on)
+}
+
 // ChooseFolder 弹出系统文件夹选择框，返回用户选择的目录（取消时返回空字符串）。
 func (b *DesktopBridge) ChooseFolder(title, current string) (string, error) {
 	ctx := b.context()
