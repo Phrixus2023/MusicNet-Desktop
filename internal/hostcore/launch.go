@@ -63,6 +63,10 @@ func EnsureLocal(ctx context.Context, runtimePath, homeDir, name string) (*Clien
 // 先尝试指定端口；若宿主在该端口启动失败，退回随机端口再试一次。
 func EnsureLocalPort(ctx context.Context, runtimePath, homeDir, name string, udpPort int) (*Client, error) {
 	if c, err := probeRuntime(ctx, runtimePath); err == nil {
+		// 复用已有宿主（典型场景：应用自动更新后，新进程接管旧进程拉起的侧车）。
+		// 旧进程退出后它的保活协程也随之消失，新进程必须接手 ping 租约，
+		// 否则宿主会因 30s 内没有续租而自动退出（0.1.107 公网发现失败即此原因）。
+		startLeaseKeepAlive(c)
 		setHostError("")
 		return c, nil
 	}
