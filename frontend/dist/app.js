@@ -2070,7 +2070,7 @@
       <h3>${T('设备同步')} <span class="muted">${T('仅自有设备')}</span></h3>
       <div class="card-row"><span>${T('开启设备同步')}</span>${switchHtml('toggle-device-sync', enabled)}</div>
       <div class="card-row"><span>${T('同步码')}</span><span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-        <input type="text" id="device-sync-key" value="${esc(key)}" placeholder="${T('开启后自动生成，或粘贴其他设备的同步码')}" style="min-width:220px" autocomplete="off" spellcheck="false">
+        <input type="text" id="device-sync-key" class="field sync-key-input" value="${esc(key)}" placeholder="${T('开启后自动生成，或粘贴其他设备的同步码')}" style="min-width:220px;max-width:360px" autocomplete="off" spellcheck="false">
         <button class="btn" data-act="sync-save-key">${T('保存同步码')}</button>
         <button class="btn" data-act="sync-copy-key" ${key ? '' : 'disabled'}>${T('复制')}</button>
         <button class="btn" data-act="sync-regenerate">${T('重新生成')}</button>
