@@ -2093,6 +2093,7 @@
         <input type="text" id="device-sync-key" class="field sync-key-input" value="${esc(key)}" placeholder="${T('开启后自动生成，或粘贴其他设备的同步码')}" style="min-width:220px;max-width:360px" autocomplete="off" spellcheck="false">
         <button class="btn" data-act="sync-save-key">${T('保存同步码')}</button>
         <button class="btn" data-act="sync-copy-key" ${key ? '' : 'disabled'}>${T('复制')}</button>
+        <button class="btn" data-act="sync-show-qr" ${key ? '' : 'disabled'}>${T('显示二维码')}</button>
         <button class="btn" data-act="sync-regenerate">${T('重新生成')}</button>
       </span></div>
       <div class="card-row"><span>${T('同步状态')}</span><span>${statusText}</span></div>
@@ -5408,6 +5409,14 @@
       }
       body = `<div class="artist-home-head">${avatar}<div class="artist-home-meta"><div class="artist-home-name">${esc(m.artist || m.name || '')}</div><div class="artist-home-tip">${T('收录近期全网资讯与新作品，点击条目在系统浏览器中查看原文。')}${updated}</div></div></div>${content}`;
       foot = `<button class="btn ghost" data-act="artist-activity-refresh"${m.loading || m.refreshing ? ' disabled' : ''}>${m.refreshing ? T('刷新中…') : T('刷新')}</button><button class="btn ghost" data-act="modal-cancel">${T('关闭')}</button>`;
+    } else if (m.type === 'device-sync-qr') {
+      const key = (S.settings && S.settings.device_sync_key) || '';
+      body = `<div class="sync-qr-wrap">
+        <img class="sync-qr-img" src="/api/device-sync/qr?k=${encodeURIComponent(key.slice(-8))}" alt="${T('设备同步二维码')}">
+        <p class="modal-text">${T('用另一台 MusicNet 设备同步页的「扫码」扫描此二维码，即可自动导入同步码。')}</p>
+        <div class="sync-qr-key kv-mono">${esc(key)}</div>
+      </div>`;
+      foot = `<button class="btn" data-act="sync-copy-key">${T('复制')}</button><button class="btn ghost" data-act="modal-cancel">${T('关闭')}</button>`;
     } else if (m.type === 'help' || m.type === 'changelog') {
       const doc = m.type === 'help' ? S.about.help : S.about.changelog;
       const loading = m.type === 'help' ? S.about.helpLoading : S.about.changelogLoading;
@@ -6389,6 +6398,12 @@
         openExternalUrl(el.dataset.url);
         break;
       case 'copy-card': copyText(S.p2p.status ? S.p2p.status.card : ''); break;
+      case 'sync-show-qr': {
+        const key = S.settings && S.settings.device_sync_key;
+        if (!key) { toast(T('尚未生成同步码')); break; }
+        openModal({ type: 'device-sync-qr', title: '设备同步二维码' });
+        break;
+      }
       case 'toggle-list-expand': {
         const key = el.dataset.key || '';
         if (key) {

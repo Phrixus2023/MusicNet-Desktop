@@ -616,5 +616,9 @@ window.I18N_DICTS.es = {
   "启动后会自动把当前运行的 MusicNet 桌面安装包共享到 Yao 网络；发现最新安卓版后会自动在后台下载并更新共享包（每个平台只保留最新版），无需确认，其他节点即可发现并拉取。": "Al iniciarse, el instalador de MusicNet de escritorio en ejecución se comparte en la red Yao. Cuando se encuentra la última versión de Android, se descarga automáticamente en segundo plano y actualiza el paquete compartido (solo se conserva la última versión por plataforma) sin confirmación, de modo que otros nodos puedan descubrir y descargar ambos.",
   "更新包通过 Yao P2P 分发：桌面版与安卓版各只保留最新一个完整安装包，传输时自动分块，并可同时从多个节点并行拉取。": "Las actualizaciones se distribuyen por Yao P2P: solo se conserva el último paquete completo de escritorio y de Android, se dividen en bloques al transferirse y se pueden descargar en paralelo desde varios nodos.",
   "安卓安装包已下载并校验完成": "Paquete Android descargado y verificado",
-  "没有可下载的安卓版安装包，请先检查更新": "No hay ningún paquete Android disponible. Busca actualizaciones primero."
+  "没有可下载的安卓版安装包，请先检查更新": "No hay ningún paquete Android disponible. Busca actualizaciones primero.",
+  "显示二维码": "Mostrar código QR",
+  "设备同步二维码": "Código QR de sincronización",
+  "用另一台 MusicNet 设备同步页的「扫码」扫描此二维码，即可自动导入同步码。": "Escanea este código QR con «Escanear» en la página de sincronización de otro dispositivo MusicNet para importar el código automáticamente.",
+  "尚未生成同步码": "Aún no se ha generado un código de sincronización"
 };

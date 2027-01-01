@@ -167,6 +167,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/p2p/status", s.handleP2PStatus)
 	s.mux.HandleFunc("GET /api/p2p/health", s.handleP2PHealth)
 	s.mux.HandleFunc("GET /api/device-sync/status", s.handleDeviceSyncStatus)
+	s.mux.HandleFunc("GET /api/device-sync/qr", s.handleDeviceSyncQR)
 	s.mux.HandleFunc("POST /api/device-sync/sync", s.handleDeviceSyncNow)
 	s.mux.HandleFunc("POST /api/device-sync/regenerate", s.handleDeviceSyncRegenerate)
 	s.mux.HandleFunc("GET /api/p2p/heat", s.handleP2PHeat)

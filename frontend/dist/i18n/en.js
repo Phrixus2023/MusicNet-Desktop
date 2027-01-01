@@ -783,5 +783,9 @@ window.I18N_DICTS.en = {
   "已开始后台补算音频指纹": "Started background fingerprint scan",
   "已执行内存回收": "Memory trimmed",
   "释放内存": "Free memory",
-  "统一 Yao 宿主": "Unified Yao host"
+  "统一 Yao 宿主": "Unified Yao host",
+  "显示二维码": "Show QR code",
+  "设备同步二维码": "Device sync QR code",
+  "用另一台 MusicNet 设备同步页的「扫码」扫描此二维码，即可自动导入同步码。": "Scan this QR code with “Scan” on the Device Sync page of another MusicNet device to import the sync code automatically.",
+  "尚未生成同步码": "Sync code has not been generated yet"
 };
