@@ -2265,9 +2265,11 @@
             <div style="margin-top:12px"><button class="btn" data-act="publish-now" ${st.publishing ? 'disabled' : ''}>${st.publishing ? T('正在后台发布…') : T('立即刷新发布')}</button></div>
           </section>
           <section class="card meet-card">
-            <h3>${T('我的见面卡')}</h3>
-            <textarea rows="12" readonly id="card-text">${esc(st.card)}</textarea>
-            <div style="margin-top:10px"><button class="btn" data-act="copy-card">${T('复制见面卡')}</button></div>
+            <div class="list-card-head">
+              <h3>${T('我的见面卡')}</h3>
+              <button class="btn sm" data-act="copy-card">${T('复制见面卡')}</button>
+            </div>
+            <div class="meet-card-preview kv-mono" title="${esc(st.card)}">${esc(st.card)}</div>
             <p class="hint">${T('把这张卡发给另一台装有 MusicNet 的电脑，对方在下方「添加节点」粘贴即可连接；同一局域网内的设备还会通过 mDNS 自动互相发现。')}</p>
           </section>
         </div>
