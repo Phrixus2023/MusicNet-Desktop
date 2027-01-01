@@ -914,6 +914,16 @@ body[data-skin="smooth"] .feed-item-main:hover .feed-item-title { color: #a9fff0
 .contrib-card .contrib-stats b { font-size: 17px; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .contrib-card .contrib-stats span { font-size: 11.5px; color: var(--dim); }
 .contrib-list { display: flex; flex-direction: column; gap: 6px; }
+.list-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+.list-card-head h3 { margin: 0; }
+.list-expand-btn { flex: none; }
+.list-items { display: flex; flex-direction: column; gap: 6px; }
+.list-items.peer-list { gap: 0; }
+.list-scroll { max-height: 320px; overflow-y: auto; overscroll-behavior: contain; padding-right: 4px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.list-scroll::-webkit-scrollbar { width: 6px; }
+.list-scroll::-webkit-scrollbar-track { background: transparent; }
+.list-scroll::-webkit-scrollbar-thumb { background: var(--line); border-radius: 999px; }
+.list-scroll::-webkit-scrollbar-thumb:hover { background: var(--sub); }
 .contrib-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--panel); border: 1px solid var(--line-soft); }
 .contrib-main { min-width: 0; flex: 1; }
 .contrib-title { font-size: 13px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

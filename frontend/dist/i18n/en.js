@@ -568,6 +568,7 @@ window.I18N_DICTS.en = {
   "部分来源暂时不可用，内容可能不完整，稍后可点击刷新重试。": "Some sources are temporarily unavailable, so results may be incomplete. Try refreshing again later.",
   "近期资讯": "Recent news",
   "查看全部": "View all",
+  "收起": "Collapse",
   "近期作品": "Recent releases",
   "来自网易云音乐": "From NetEase Cloud Music",
   "暂未找到近期相关资讯": "No recent news found",

@@ -95,6 +95,7 @@
     history: [],
     feed: { data: null, loading: false, refreshing: false, streaming: false, abort: null, error: '', tab: 'all', newsLimit: 40, releaseLimit: 24, loadedAt: 0, seq: 0, warmTimer: null, warmPolls: 0, patchTimer: null },
     p2p: { status: null, peers: [], cardInput: '', error: '', contrib: null, connLog: [] },
+    listExpanded: {}, // 节点/更新页长记录列表是否已展开全部
     health: null, // /api/p2p/health：节点健康诊断
     offline: { playlists: {}, task: null, loading: false, timer: null, lastState: '' },
     whitelist: { playlists: {}, allowed_hashes: 0, loading: false },
@@ -1956,6 +1957,24 @@
     </section>`;
   }
 
+  const LIST_PREVIEW_COUNT = 5;
+
+  // 长列表默认只展示最近几条，避免页面被日志/节点/记录撑得很长；
+  // 点击「查看全部」后在固定高度滚动容器内查看其余条目。
+  function listExpandBtn(key, total, preview = LIST_PREVIEW_COUNT) {
+    if (total <= preview) return '';
+    const on = !!(S.listExpanded && S.listExpanded[key]);
+    return `<button class="btn sm ghost list-expand-btn" data-act="toggle-list-expand" data-key="${esc(key)}" aria-expanded="${on ? 'true' : 'false'}">${on ? T('收起') : T('查看全部')}</button>`;
+  }
+
+  function expandableListHtml(key, items, rowFn, preview = LIST_PREVIEW_COUNT, listClass = '') {
+    const on = !!(S.listExpanded && S.listExpanded[key]);
+    const shown = on ? items : items.slice(0, preview);
+    const scroll = on && items.length > preview ? ' list-scroll' : '';
+    const cls = ('list-items ' + listClass + scroll).trim();
+    return `<div class="${cls}" data-scroll-key="${esc(key)}">${shown.map(rowFn).join('')}</div>`;
+  }
+
   function connLogRouteLabel(e) {
     if (e.route === 'lan') return T('局域网直连');
     if (e.route === 'direct') return T('打洞直连');
@@ -1987,12 +2006,12 @@
         </div>
         <div class="contrib-side"><span class="dot ${e.ok ? 'on' : ''}"></span></div>
       </div>`;
-    }).join('');
+    });
     const body = list.length
-      ? `<div class="contrib-list">${rows}</div>`
+      ? expandableListHtml('p2p-conn', rows, (r) => r, LIST_PREVIEW_COUNT, 'contrib-list')
       : `<div class="empty">${T('还没有连接记录。本机与其它节点建立直连或中继连接后会记录在这里。')}</div>`;
     return `<section class="card">
-      <h3>${T('连接日志')} <span class="muted">${T('最近 {n} 条', { n: list.length })}</span></h3>
+      <div class="list-card-head"><h3>${T('连接日志')} <span class="muted">${T('最近 {n} 条', { n: list.length })}</span></h3>${listExpandBtn('p2p-conn', list.length)}</div>
       ${body}
       <p class="hint">${T('记录本机与其它节点的直连、中继与连接失败情况，自动刷新；完整历史日志保存在数据目录的 musicnet.log。')}</p>
     </section>`;
@@ -2220,7 +2239,7 @@
           : T('正在登记公网节点…'))
       : T('未配置公网发现服务器');
     const peerList = peers.length
-      ? peers.map(peerRow).join('')
+      ? expandableListHtml('p2p-peers', peers, peerRow, LIST_PREVIEW_COUNT, 'peer-list')
       : `<div class="empty">${T('还没有发现其他节点。同一局域网的 MusicNet 会自动出现；跨网络可配置公网发现服务器，或把对方的见面卡粘贴到下方。')}</div>`;
     return `
       <div class="view-head">
@@ -2276,7 +2295,7 @@
         </section>
         <div class="grid-2">
           <section class="card">
-            <h3>${T('在线节点')} <span class="muted">${T('{online} 在线 / 共 {total} 个', { online, total: peers.length })}</span></h3>
+            <div class="list-card-head"><h3>${T('在线节点')} <span class="muted">${T('{online} 在线 / 共 {total} 个', { online, total: peers.length })}</span></h3>${listExpandBtn('p2p-peers', peers.length)}</div>
             ${peerList}
           </section>
           ${connLogCardHtml()}
@@ -2387,35 +2406,37 @@
     }
 
     const downloads = (st.downloads || []).filter((r) => r.kind !== 'android');
+    const dlRow = (r) => {
+      const ok = r.status === 'ok';
+      const peers = (r.peers && r.peers.length ? r.peers.map(updPeerLabel).join('、') : '') || T('其他节点');
+      const meta = `${esc(fmtWhen(r.at))} · ${fmtBytes(r.bytes)} · ${T('{s} 秒', { s: (Math.max(0, Number(r.duration_ms) || 0) / 1000).toFixed(1) })} · ${esc(peers)}`;
+      const kindTag = r.kind === 'android' ? T('安卓版') : T('桌面版');
+      return `<div class="contrib-row">
+        <div class="contrib-main">
+          <div class="contrib-title">${kindTag} v${esc(r.version)} <span class="tag">${ok ? T('成功') : T('失败')}</span></div>
+          <div class="contrib-meta">${meta}</div>
+          <div class="contrib-meta kv-mono">${esc(ok ? (r.path || '') : (r.error || ''))}</div>
+        </div>
+        <div class="contrib-side"><span>${esc(r.file_name || '')}</span></div>
+      </div>`;
+    };
     const dlRows = downloads.length
-      ? downloads.map((r) => {
-          const ok = r.status === 'ok';
-          const peers = (r.peers && r.peers.length ? r.peers.map(updPeerLabel).join('、') : '') || T('其他节点');
-          const meta = `${esc(fmtWhen(r.at))} · ${fmtBytes(r.bytes)} · ${T('{s} 秒', { s: (Math.max(0, Number(r.duration_ms) || 0) / 1000).toFixed(1) })} · ${esc(peers)}`;
-          const kindTag = r.kind === 'android' ? T('安卓版') : T('桌面版');
-          return `<div class="contrib-row">
-            <div class="contrib-main">
-              <div class="contrib-title">${kindTag} v${esc(r.version)} <span class="tag">${ok ? T('成功') : T('失败')}</span></div>
-              <div class="contrib-meta">${meta}</div>
-              <div class="contrib-meta kv-mono">${esc(ok ? (r.path || '') : (r.error || ''))}</div>
-            </div>
-            <div class="contrib-side"><span>${esc(r.file_name || '')}</span></div>
-          </div>`;
-        }).join('')
+      ? expandableListHtml('upd-downloads', downloads, dlRow, LIST_PREVIEW_COUNT, 'contrib-list')
       : `<div class="empty">${T('还没有从其他节点拉取过更新包。拉取记录会保存在这里。')}</div>`;
 
     const serves = st.serves || [];
+    const svRow = (r) => {
+      const peer = r.peer_name ? `${r.peer_name}（${String(r.peer_id || '').slice(0, 8)}）` : T('节点 {id}', { id: String(r.peer_id || '').slice(0, 8) });
+      return `<div class="contrib-row">
+        <div class="contrib-main">
+          <div class="contrib-title">v${esc(r.version)} <span class="tag">${esc(peer)}</span></div>
+          <div class="contrib-meta">${esc(fmtWhen(r.at))} · ${T('{n} 块', { n: Number(r.blocks) || 0 })}</div>
+        </div>
+        <div class="contrib-side"><b>${fmtBytes(r.bytes)}</b></div>
+      </div>`;
+    };
     const svRows = serves.length
-      ? serves.map((r) => {
-          const peer = r.peer_name ? `${r.peer_name}（${String(r.peer_id || '').slice(0, 8)}）` : T('节点 {id}', { id: String(r.peer_id || '').slice(0, 8) });
-          return `<div class="contrib-row">
-            <div class="contrib-main">
-              <div class="contrib-title">v${esc(r.version)} <span class="tag">${esc(peer)}</span></div>
-              <div class="contrib-meta">${esc(fmtWhen(r.at))} · ${T('{n} 块', { n: Number(r.blocks) || 0 })}</div>
-            </div>
-            <div class="contrib-side"><b>${fmtBytes(r.bytes)}</b></div>
-          </div>`;
-        }).join('')
+      ? expandableListHtml('upd-serves', serves, svRow, LIST_PREVIEW_COUNT, 'contrib-list')
       : `<div class="empty">${T('还没有其他节点从你这里拉取更新包。对方拉取时会在这里记录节点、版本与流量。')}</div>`;
 
     const body = `
@@ -2435,12 +2456,12 @@
         ${taskHtml}
         <div class="grid-2">
           <section class="card">
-            <h3>${T('本机拉取记录')} <span class="muted">${T('最近 {n} 条', { n: downloads.length })}</span></h3>
-            <div class="contrib-list">${dlRows}</div>
+            <div class="list-card-head"><h3>${T('本机拉取记录')} <span class="muted">${T('最近 {n} 条', { n: downloads.length })}</span></h3>${listExpandBtn('upd-downloads', downloads.length)}</div>
+            ${dlRows}
           </section>
           <section class="card">
-            <h3>${T('本机提供记录')} <span class="muted">${T('最近 {n} 条', { n: serves.length })}</span></h3>
-            <div class="contrib-list">${svRows}</div>
+            <div class="list-card-head"><h3>${T('本机提供记录')} <span class="muted">${T('最近 {n} 条', { n: serves.length })}</span></h3>${listExpandBtn('upd-serves', serves.length)}</div>
+            ${svRows}
           </section>
         </div>`;
     if (bodyOnly) return body;
@@ -2456,7 +2477,11 @@
   function patchUpdateView() {
     const body = mainScrollEl();
     if (!body) { renderViewKeepScroll(); return; }
+    const top = body.scrollTop;
+    const inner = captureInnerScroll(body);
     body.innerHTML = tplUpdate(true);
+    body.scrollTop = top;
+    restoreInnerScroll(body, inner);
     updateUpdateBadge();
   }
 
@@ -2817,13 +2842,35 @@
     if (el) el.scrollTop = 0;
   }
 
+  function captureInnerScroll(root) {
+    const out = {};
+    if (!root) return out;
+    root.querySelectorAll('[data-scroll-key]').forEach((el) => {
+      const key = el.getAttribute('data-scroll-key');
+      if (key) out[key] = el.scrollTop;
+    });
+    return out;
+  }
+
+  function restoreInnerScroll(root, positions) {
+    if (!root || !positions) return;
+    root.querySelectorAll('[data-scroll-key]').forEach((el) => {
+      const key = el.getAttribute('data-scroll-key');
+      const top = key ? positions[key] : 0;
+      if (top > 0) el.scrollTop = top;
+    });
+  }
+
   // 定时刷新状态时保留当前滚动位置，避免节点/更新等页面自动跳回顶部。
   function renderViewKeepScroll() {
+    const root = $('#view');
     const el = mainScrollEl();
     const top = el ? el.scrollTop : 0;
+    const inner = captureInnerScroll(root);
     renderView();
     const after = mainScrollEl();
     if (after) after.scrollTop = top;
+    restoreInnerScroll($('#view'), inner);
   }
 
   function renderView() {
@@ -6340,6 +6387,16 @@
         openExternalUrl(el.dataset.url);
         break;
       case 'copy-card': copyText(S.p2p.status ? S.p2p.status.card : ''); break;
+      case 'toggle-list-expand': {
+        const key = el.dataset.key || '';
+        if (key) {
+          S.listExpanded = S.listExpanded || {};
+          S.listExpanded[key] = !S.listExpanded[key];
+        }
+        if (S.view === 'update') patchUpdateView();
+        else renderViewKeepScroll();
+        break;
+      }
       case 'runtime-refresh': loadP2P(); break;
       case 'runtime-trim': {
         try {

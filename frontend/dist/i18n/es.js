@@ -568,6 +568,7 @@ window.I18N_DICTS.es = {
   "部分来源暂时不可用，内容可能不完整，稍后可点击刷新重试。": "Algunas fuentes no están disponibles temporalmente; los resultados pueden estar incompletos. Intenta actualizar más tarde.",
   "近期资讯": "Noticias recientes",
   "查看全部": "Ver todo",
+  "收起": "Contraer",
   "近期作品": "Lanzamientos recientes",
   "来自网易云音乐": "De NetEase Cloud Music",
   "暂未找到近期相关资讯": "No se encontraron noticias recientes",
