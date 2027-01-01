@@ -350,11 +350,10 @@ body.desktop .main { margin-top: 70px; padding-top: 0; }
 .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-bottom: 16px; }
 .card { background: var(--panel); border: 1px solid var(--line-soft); border-radius: var(--radius); padding: 18px; margin-bottom: 16px; }
 .grid-2 .card { margin-bottom: 0; }
-.meet-card { display: flex; flex-direction: column; }
+.meet-card { display: flex; flex-direction: column; align-self: start; }
 .meet-card-preview {
   padding: 9px 11px; border-radius: 9px; background: var(--bg2); border: 1px solid var(--line);
-  color: var(--sub); line-height: 1.5; word-break: break-all;
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+  color: var(--sub); line-height: 1.5; word-break: break-all; white-space: pre-wrap;
 }
 .card h3 { margin: 0 0 12px; font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
 .card .muted { color: var(--dim); font-weight: 400; font-size: 12.5px; }
